@@ -195,6 +195,43 @@ describe('StudentsService.create', () => {
 
     expect(createdData.mustChangePassword).toBe(true);
   });
+
+  it('lets a removed girl’s username be given to somebody else', async () => {
+    let asked: Prisma.UserWhereInput | undefined;
+
+    const tx = {
+      user: {
+        findFirst: async (args: { where: Prisma.UserWhereInput }) => {
+          asked = args.where;
+          return null;
+        },
+        create: async (args: { data: Record<string, unknown> }) => ({
+          ...args.data,
+          id: 'new',
+          studentProfile: { fullName: 'A' },
+          createdAt: new Date(),
+        }),
+      },
+    };
+    const prisma = {
+      forSchool: async <T>(_s: string, work: (t: typeof tx) => Promise<T>) => work(tx),
+      user: tx.user,
+    } as unknown as PrismaService;
+
+    const service = new StudentsService(
+      prisma,
+      { hash: async () => 'h' } as unknown as PasswordService,
+      {} as unknown as TokenService,
+      { record: vi.fn() } as unknown as AuditService,
+    );
+
+    await service.create(teacher, { fullName: 'A', username: 'freed', password: 'password123' });
+
+    // The unique index is partial — WHERE deleted_at IS NULL — so the database
+    // has always been willing. This asks the same question, which is what
+    // stops a class re-imported next year colliding with this year's leavers.
+    expect(asked?.deletedAt).toBeNull();
+  });
 });
 
 /**

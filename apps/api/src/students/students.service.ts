@@ -391,10 +391,25 @@ export class StudentsService {
       as a unique index, which is what makes it true under a race between two
       administrators saving at the same moment -- a check-then-write cannot
       promise that on its own.
+
+      A removed account does not hold its name. The index says so already --
+      it is partial, WHERE deleted_at IS NULL -- and the reason is that a girl
+      who leaves must not take her username with her. This lookup used to
+      disagree, which quietly made the index's intent untrue: every name any
+      departed girl ever had was reserved for ever, and re-importing a class
+      year after year collided with its own leavers.
+
+      It can only agree once the sign-in lookup does too. That function
+      returns up to two rows and the API reads two as "I cannot tell these
+      apart", so while it still saw removed accounts, freeing a name here
+      created a girl who could not sign in at all. See the migration
+      20261212000000_signin_ignores_removed_accounts, which has to be applied
+      before this runs.
     */
     const clash = await tx.user.findFirst({
       where: {
         schoolId,
+        deletedAt: null,
         username: { equals: storedUsername(username), mode: 'insensitive' },
         ...(exceptUserId ? { NOT: { id: exceptUserId } } : {}),
       },
