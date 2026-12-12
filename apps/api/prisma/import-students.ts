@@ -45,7 +45,22 @@ const PASSWORD_LENGTH = 10;
 const USERNAME = /^[a-zA-Z0-9._-]{3,50}$/;
 const MAX_ROWS = 500;
 
-type Row = { line: number; klass: string; fullName: string; username: string };
+type Row = {
+  line: number;
+  klass: string;
+  fullName: string;
+  username: string;
+  /**
+   * A password the roster brought with it.
+   *
+   * Normally absent, and generating one here is the safer default: a password
+   * the roster carries has been pasted into a form, which puts it somewhere
+   * this script cannot clean up. It is supported for the one case that needs
+   * it — sheets already printed and handed to a teacher, where regenerating
+   * would make the paper wrong.
+   */
+  password?: string;
+};
 type Problem = { line: number; message: string };
 
 function required(name: string): string {
@@ -137,7 +152,7 @@ function parseRoster(csv: string): { rows: Row[]; problems: Problem[] } {
     const line = index + 1;
     if (raw.trim() === '') return;
 
-    const [klass, fullName, username] = fields(raw);
+    const [klass, fullName, username, password] = fields(raw);
 
     // The header, however it is spelled, in either language.
     if (index === 0 && looksLikeHeader([klass, fullName, username].filter(Boolean) as string[])) {
@@ -167,12 +182,28 @@ function parseRoster(csv: string): { rows: Row[]; problems: Problem[] } {
       return;
     }
 
+    if (password && (password.length < 8 || password.length > 200)) {
+      problems.push({ line, message: 'A password in the roster must be 8 to 200 characters.' });
+      return;
+    }
+
     seen.set(key, line);
-    rows.push({ line, klass: klass || '', fullName, username });
+    rows.push({ line, klass: klass || '', fullName, username, password: password || undefined });
   });
 
   if (rows.length > MAX_ROWS) {
     problems.push({ line: 0, message: `${rows.length} rows is more than the ${MAX_ROWS} limit.` });
+  }
+
+  // All of them or none. A roster where half the rows carry a password and
+  // half do not is a roster somebody edited by hand and lost track of, and
+  // guessing which half is right is how the printed sheet stops matching.
+  const carried = rows.filter((row) => row.password).length;
+  if (carried > 0 && carried < rows.length) {
+    problems.push({
+      line: 0,
+      message: `${carried} of ${rows.length} rows carry a password. Give every row one, or none.`,
+    });
   }
 
   return { rows, problems };
@@ -272,7 +303,13 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  const carried = rows.filter((row) => row.password).length;
   console.log(`\nEvery one of the ${rows.length} rows is free to create.`);
+  console.log(
+    carried > 0
+      ? 'Passwords: taken from the roster, so sheets already printed stay correct.'
+      : 'Passwords: generated here, and written only to the sheet files.',
+  );
 
   if (mode === 'check') {
     console.log('MODE=check, so nothing was written.');
@@ -281,7 +318,7 @@ async function main(): Promise<void> {
 
   const withPasswords = await Promise.all(
     rows.map(async (row) => {
-      const password = temporaryPassword();
+      const password = row.password ?? temporaryPassword();
       return { ...row, password, passwordHash: await argon2.hash(password) };
     }),
   );
