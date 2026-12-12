@@ -1,0 +1,118 @@
+# Creates a roster of student accounts in the production database.
+#
+# It lives here for the reason the other production workflows do: this is the
+# one place that can both reach the database and hold the credential safely.
+# The assistant's sandbox can reach neither.
+#
+# The roster is pasted into the form rather than committed, because it carries
+# the real names of real children and a repository keeps everything for ever.
+# A dispatch input is visible to whoever can see the run and is gone when the
+# run is deleted, which is the shorter half-life of the two.
+#
+# No password is pasted anywhere: the script generates one per girl and writes
+# them to the sheets, which leave as an artifact. Nothing prints one.
+#
+# Started by hand only. There is no push or schedule trigger: eighty-seven
+# accounts should never appear as a side effect of a commit.
+name: Production students
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'check = read the roster, report collisions, write nothing. create = create the accounts.'
+        required: true
+        default: check
+        type: choice
+        options: [check, create]
+      teacher_username:
+        description: "Username of the teacher every girl on this roster is assigned to."
+        required: true
+        default: teacher
+        type: string
+      roster_csv:
+        description: 'CSV, one row per girl: class,full name,username. No passwords. A header row is ignored.'
+        required: true
+        type: string
+      confirm:
+        description: 'For create only: type CREATE to confirm. Ignored for check.'
+        required: false
+        default: ''
+        type: string
+
+# One at a time. Two runs creating overlapping rosters at once is a race the
+# unique index would sort out by failing the second — avoidable here.
+concurrency:
+  group: production-students
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+
+    # Scopes the credential to this one workflow, and gives somewhere to add a
+    # required reviewer before a create.
+    environment: production
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Refuse an unconfirmed run
+        if: inputs.mode == 'create' && inputs.confirm != 'CREATE'
+        run: |
+          echo "::error::Creating production accounts needs the confirm box set to CREATE."
+          exit 1
+
+      - name: Check the credential is present
+        env:
+          DIRECT_URL: ${{ secrets.PRODUCTION_DIRECT_URL }}
+        run: |
+          if [ -z "$DIRECT_URL" ]; then
+            echo "::error::PRODUCTION_DIRECT_URL is missing from the production environment."
+            exit 1
+          fi
+          echo "Present. No value is printed by this workflow."
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate the database client
+        run: npm run db:generate
+
+      # Always, whatever the mode. check writes nothing and is the only way to
+      # see a username collision before it costs a girl her name; create runs
+      # the same checks again inside its own transaction, so this is a report
+      # rather than the safeguard.
+      - name: Read the roster and report
+        env:
+          DIRECT_URL: ${{ secrets.PRODUCTION_DIRECT_URL }}
+          TEACHER_USERNAME: ${{ inputs.teacher_username }}
+          ROSTER_CSV: ${{ inputs.roster_csv }}
+          MODE: check
+        run: npm run db:import-students -w @courses/api
+
+      - name: Create the accounts
+        if: inputs.mode == 'create'
+        env:
+          DIRECT_URL: ${{ secrets.PRODUCTION_DIRECT_URL }}
+          TEACHER_USERNAME: ${{ inputs.teacher_username }}
+          ROSTER_CSV: ${{ inputs.roster_csv }}
+          MODE: create
+          OUT_DIR: ${{ runner.temp }}/sheets
+        run: npm run db:import-students -w @courses/api
+
+      # The only copy of the passwords. Seven days, because a sheet nobody
+      # collected is a sheet that should stop existing.
+      - name: Upload the handover sheets
+        if: inputs.mode == 'create'
+        uses: actions/upload-artifact@v4
+        with:
+          name: student-sheets
+          path: ${{ runner.temp }}/sheets
+          retention-days: 7
+          if-no-files-found: error

@@ -17,7 +17,8 @@
     "db:bootstrap": "ts-node prisma/bootstrap.ts",
     "db:platform-admin": "ts-node prisma/platform-admin.ts",
     "test:db": "vitest run --config vitest.integration.config.ts",
-    "db:import-questions": "ts-node prisma/import-questions.ts"
+    "db:import-questions": "ts-node prisma/import-questions.ts",
+    "db:import-students": "ts-node prisma/import-students.ts"
   },
   "prisma": {
     "seed": "ts-node prisma/seed.ts"
