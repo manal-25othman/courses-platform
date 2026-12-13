@@ -255,6 +255,7 @@ function escapeXml(text: string): string {
     // Characters a spreadsheet file may not contain at all. A name never has
     // one; a pasted cell sometimes does, and one of them makes the whole file
     // unopenable, which looks to the teacher like the platform is broken.
+    // eslint-disable-next-line no-control-regex -- the point of the line
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
 }
 

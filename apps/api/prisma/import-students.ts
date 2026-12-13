@@ -146,7 +146,7 @@ function parseRoster(csv: string): { rows: Row[]; problems: Problem[] } {
   const seen = new Map<string, number>();
 
   // A leading byte-order mark arrives with every file Excel saves.
-  const lines = csv.replace(/^﻿/, '').split(/\r?\n/);
+  const lines = csv.replace(/^\uFEFF/, '').split(/\r?\n/);
 
   lines.forEach((raw, index) => {
     const line = index + 1;
@@ -253,7 +253,7 @@ function writeSheets(outDir: string, created: { klass: string; fullName: string;
 
     const file = join(outDir, `${klass.replace(/[^\p{L}\p{N}_-]+/gu, '-')}.csv`);
     // The BOM is what makes Excel read the Arabic names as UTF-8.
-    writeFileSync(file, `﻿${lines.join('\r\n')}\r\n`, 'utf8');
+    writeFileSync(file, `\uFEFF${lines.join('\r\n')}\r\n`, 'utf8');
     console.log(`  ${file}  (${mine.length})`);
   }
 }
