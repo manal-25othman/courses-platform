@@ -33,9 +33,27 @@ export type Grid = string[][];
  * anything real and exist only so that a small archive claiming to expand into
  * a gigabyte is refused before the memory is asked for, which is the other
  * thing a zip reader has to be careful about.
+ *
+ * The size an entry declares cannot be trusted: it is a number in the file,
+ * written by whoever made the file, and nothing obliges it to match what the
+ * compressed bytes actually expand to. So the limit is given to the inflater
+ * itself, which stops as soon as the output passes it. Without that, a two
+ * megabyte upload declaring a hundred bytes can expand to two gigabytes, and
+ * Node does not raise an error that can be caught at that size -- it stops
+ * the whole process, which takes the platform down for everyone.
  */
 const MAX_UNPACKED_BYTES = 16 * 1024 * 1024;
 const MAX_ENTRIES = 512;
+
+/**
+ * The last column a spreadsheet has, which is XFD -- the 16,384th.
+ *
+ * A cell reference is letters, and nothing in the file stops it being nine of
+ * them. "ZZZZZZZZ" is column two hundred billion, and a row padded out to meet
+ * it ends the process before it ends the request. No program that writes
+ * spreadsheets produces a reference past this one.
+ */
+const MAX_COLUMNS = 16384;
 
 const EOCD_SIGNATURE = 0x06054b50;
 const CENTRAL_SIGNATURE = 0x02014b50;
@@ -105,6 +123,9 @@ function readEntry(buffer: Buffer, entry: ZipEntry): string {
   if (entry.uncompressedSize > MAX_UNPACKED_BYTES) {
     throw new SpreadsheetError('That spreadsheet is too large.');
   }
+  if (entry.compressedSize > MAX_UNPACKED_BYTES) {
+    throw new SpreadsheetError('That spreadsheet is too large.');
+  }
 
   const at = entry.localHeaderOffset;
   if (at + 30 > buffer.length || buffer.readUInt32LE(at) !== LOCAL_SIGNATURE) {
@@ -121,8 +142,19 @@ function readEntry(buffer: Buffer, entry: ZipEntry): string {
 
   const data = buffer.subarray(start, end);
   if (entry.compression === 0) return data.toString('utf8');
-  if (entry.compression === 8) return inflateRawSync(data).toString('utf8');
-  throw new SpreadsheetError('That spreadsheet is not one this can read.');
+  if (entry.compression !== 8) {
+    throw new SpreadsheetError('That spreadsheet is not one this can read.');
+  }
+
+  try {
+    // maxOutputLength is the guard that matters: it is checked against the
+    // bytes as they come out, not against what the file claims they will be.
+    return inflateRawSync(data, { maxOutputLength: MAX_UNPACKED_BYTES }).toString('utf8');
+  } catch {
+    // Either it ran past the limit or the stream is not valid deflate. Both
+    // mean the same thing to the teacher holding the file.
+    throw new SpreadsheetError('That spreadsheet is too large, or damaged.');
+  }
 }
 
 /** Turns the five XML entities and numeric escapes back into their characters. */
@@ -134,7 +166,11 @@ function unescapeXml(text: string): string {
     if (name === 'quot') return '"';
     if (name === 'apos') return "'";
     const code = name.startsWith('#x') ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10);
-    return Number.isFinite(code) ? String.fromCodePoint(code) : whole;
+    // Past the last code point Unicode has, fromCodePoint throws rather than
+    // returning anything, and the escape is left as it was written instead.
+    return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
+      ? String.fromCodePoint(code)
+      : whole;
   });
 }
 
@@ -152,6 +188,9 @@ function columnOf(reference: string): number {
   let index = 0;
   for (const letter of letters) {
     index = index * 26 + (letter.charCodeAt(0) - 64);
+    if (index > MAX_COLUMNS) {
+      throw new SpreadsheetError('That spreadsheet is damaged.');
+    }
   }
   return index - 1;
 }
