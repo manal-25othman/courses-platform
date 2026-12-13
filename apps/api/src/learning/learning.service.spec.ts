@@ -155,6 +155,8 @@ function serviceOver(tables: Tables, overrides: Record<string, unknown> = {}) {
 
   const prisma = {
     forSchool: async <T>(_school: string, work: (t: typeof tx) => Promise<T>) => work(tx),
+    forStudent: async <T>(_school: string, _user: string, work: (t: typeof tx) => Promise<T>) =>
+      work(tx),
   } as unknown as PrismaService;
 
   return new LearningService(prisma, settingsWith(overrides), new QuestionEngineService());
@@ -632,6 +634,8 @@ describe('LearningService marks from the frozen copy, not the live question', ()
 
     const prisma = {
       forSchool: async <T>(_s: string, work: (t: typeof tx) => Promise<T>) => work(tx),
+      forStudent: async <T>(_s: string, _user: string, work: (t: typeof tx) => Promise<T>) =>
+        work(tx),
     } as unknown as PrismaService;
 
     return {
@@ -836,6 +840,8 @@ describe('LearningService serves only the grammar step', () => {
 
     const prisma = {
       forSchool: async <T>(_s: string, work: (t: typeof tx) => Promise<T>) => work(tx),
+      forStudent: async <T>(_s: string, _user: string, work: (t: typeof tx) => Promise<T>) =>
+        work(tx),
     } as unknown as PrismaService;
 
     return new LearningService(prisma, settingsWith(), new QuestionEngineService());
@@ -1180,6 +1186,8 @@ describe('assessment question pool', () => {
 
     const prisma = {
       forSchool: async <T>(_s: string, work: (t: typeof tx) => Promise<T>) => work(tx),
+      forStudent: async <T>(_s: string, _user: string, work: (t: typeof tx) => Promise<T>) =>
+        work(tx),
     } as unknown as PrismaService;
 
     return new LearningService(prisma, settingsWith(), new QuestionEngineService());

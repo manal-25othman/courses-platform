@@ -94,6 +94,49 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   }
 
   /**
+   * Runs `work` confined to one school AND to one student's grade.
+   *
+   * A girl must not reach another grade's curriculum. The learning API has
+   * eighteen entry points that arrive at a unit — some by unit id, others
+   * through a word, a section or an attempt — and a check written at each one
+   * holds only until somebody adds the nineteenth. So the rule lives in a
+   * row-level policy on `courses`, which units, sections, vocabulary and
+   * questions already reach through, and this is what tells the policy whose
+   * grade is asking.
+   *
+   * Her grade is read here rather than carried in her token, because a token
+   * is minted once and a girl moved to another grade would keep the old one
+   * until she signed out. One indexed lookup is the cost of being right.
+   *
+   * A girl with no grade sets nothing, and the policy then admits every
+   * course her school owns — which is exactly what she saw before grades
+   * existed. That is what makes a school mid-migration keep working.
+   *
+   * Both settings are transaction-local, so neither can leak to the next
+   * request that reuses this connection.
+   */
+  async forStudent<T>(
+    schoolId: string,
+    userId: string,
+    work: (tx: TenantClient) => Promise<T>,
+  ): Promise<T> {
+    return this.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.current_school_id', ${schoolId}, true)`;
+
+      const profile = await tx.studentProfile.findUnique({
+        where: { userId },
+        select: { gradeLevelId: true },
+      });
+
+      if (profile?.gradeLevelId) {
+        await tx.$executeRaw`SELECT set_config('app.current_grade_level_id', ${profile.gradeLevelId}, true)`;
+      }
+
+      return work(tx);
+    });
+  }
+
+  /**
    * Finds the accounts matching a username, before any school is known.
    *
    * Signing in cannot be tenant-scoped, because the school is exactly what is

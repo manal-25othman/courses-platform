@@ -167,7 +167,7 @@ export class LearningService {
     this.assertStudent(actor);
     const schoolId = this.schoolOf(actor);
 
-    const units = await this.prisma.forSchool(schoolId, (tx) =>
+    const units = await this.prisma.forStudent(schoolId, actor.userId, (tx) =>
       tx.unit.findMany({
         // Her own school's course, named rather than inferred. Row-level
         // security admits a shared master course as well as this school's
@@ -204,7 +204,7 @@ export class LearningService {
     this.assertStudent(actor);
     const schoolId = this.schoolOf(actor);
 
-    return this.prisma.forSchool(schoolId, async (tx) => {
+    return this.prisma.forStudent(schoolId, actor.userId, async (tx) => {
       const unit = await tx.unit.findFirst({
         where: { id: unitId, status: ContentStatus.PUBLISHED },
       });
@@ -508,7 +508,7 @@ export class LearningService {
       SETTING_KEYS.VOCABULARY_COMPLETION_RULE,
     );
 
-    return this.prisma.forSchool(schoolId, async (tx) => {
+    return this.prisma.forStudent(schoolId, actor.userId, async (tx) => {
       // Published only: progress cannot be recorded against a draft word.
       const item = await tx.vocabularyItem.findFirst({
         where: { id: itemId, status: ContentStatus.PUBLISHED },
@@ -595,7 +595,7 @@ export class LearningService {
     this.assertStudent(actor);
     const schoolId = this.schoolOf(actor);
 
-    return this.prisma.forSchool(schoolId, async (tx) => {
+    return this.prisma.forStudent(schoolId, actor.userId, async (tx) => {
       const item = await tx.vocabularyItem.findFirst({
         where: { id: itemId, status: ContentStatus.PUBLISHED },
       });
@@ -652,7 +652,7 @@ export class LearningService {
       SETTING_KEYS.VOCABULARY_COMPLETION_RULE,
     );
 
-    return this.prisma.forSchool(schoolId, async (tx) => {
+    return this.prisma.forStudent(schoolId, actor.userId, async (tx) => {
       const item = await tx.vocabularyItem.findFirst({
         where: { id: itemId, status: ContentStatus.PUBLISHED },
       });
@@ -698,7 +698,7 @@ export class LearningService {
     this.assertStudent(actor);
     const schoolId = this.schoolOf(actor);
 
-    return this.prisma.forSchool(schoolId, async (tx) => {
+    return this.prisma.forStudent(schoolId, actor.userId, async (tx) => {
       const section = await tx.unitSection.findFirst({
         where: {
           id: sectionId,
@@ -771,7 +771,7 @@ export class LearningService {
       ),
     ]);
 
-    return this.prisma.forSchool(schoolId, async (tx) => {
+    return this.prisma.forStudent(schoolId, actor.userId, async (tx) => {
       const unit = await tx.unit.findFirst({
         where: { id: unitId, status: ContentStatus.PUBLISHED },
       });
@@ -944,7 +944,7 @@ export class LearningService {
     this.assertStudent(actor);
     const schoolId = this.schoolOf(actor);
 
-    return this.prisma.forSchool(schoolId, async (tx) => {
+    return this.prisma.forStudent(schoolId, actor.userId, async (tx) => {
       const attempt = await tx.activityAttempt.findFirst({
         where: { id: attemptId, studentId: actor.userId },
         include: { answers: { orderBy: { orderIndex: 'asc' } } },
@@ -1042,7 +1042,7 @@ export class LearningService {
   ) {
     this.assertStudent(actor);
 
-    return this.prisma.forSchool(this.schoolOf(actor), async (tx) => {
+    return this.prisma.forStudent(this.schoolOf(actor), actor.userId, async (tx) => {
       const attempts = await tx.activityAttempt.findMany({
         where: { studentId: actor.userId, unitId, purpose, status: AttemptStatus.SUBMITTED },
         orderBy: { submittedAt: 'desc' },
@@ -1068,7 +1068,7 @@ export class LearningService {
   async getAttempt(actor: CurrentUser, attemptId: string) {
     this.assertStudent(actor);
 
-    return this.prisma.forSchool(this.schoolOf(actor), async (tx) => {
+    return this.prisma.forStudent(this.schoolOf(actor), actor.userId, async (tx) => {
       const attempt = await tx.activityAttempt.findFirst({
         where: { id: attemptId, studentId: actor.userId },
         include: { answers: { orderBy: { orderIndex: 'asc' } } },
@@ -1100,7 +1100,7 @@ export class LearningService {
   async unitProgress(actor: CurrentUser, unitId: string): Promise<UnitProgress> {
     const schoolId = this.schoolOf(actor);
 
-    return this.prisma.forSchool(schoolId, (tx) => this.progressWithin(tx, actor, unitId));
+    return this.prisma.forStudent(schoolId, actor.userId, (tx) => this.progressWithin(tx, actor, unitId));
   }
 
   /**

@@ -1601,3 +1601,148 @@ describe('a school administrator is confined to her own school', () => {
     await owner.user.deleteMany({ where: { id: { in: [first.id, second.id] } } });
   });
 });
+
+/**
+ * A girl sees her own grade's curriculum and nothing else.
+ *
+ * The learning API has eighteen entry points that arrive at a unit — some by
+ * unit id, others through a word, a section or an attempt. A check written at
+ * each one holds only until somebody adds the nineteenth, so the rule lives
+ * in a restrictive policy on `courses` instead, and units, sections,
+ * vocabulary and questions inherit it through the lookups they already make.
+ *
+ * These pin that inheritance. If the policy is dropped or widened, the test
+ * that fails is the one asking for another grade's unit by its exact id —
+ * which is the request a curious twelve-year-old actually makes.
+ */
+const GRADE_SIX = 'aaaaaaaa-0000-4000-8000-000000000031';
+const GRADE_FOUR = 'aaaaaaaa-0000-4000-8000-000000000032';
+const COURSE_SIX = 'aaaaaaaa-0000-4000-8000-000000000033';
+const COURSE_FOUR = 'aaaaaaaa-0000-4000-8000-000000000034';
+const UNIT_SIX = 'aaaaaaaa-0000-4000-8000-000000000035';
+const UNIT_FOUR = 'aaaaaaaa-0000-4000-8000-000000000036';
+
+/** One school, one grade, for the length of a transaction. */
+async function asGrade<T>(
+  schoolId: string,
+  gradeLevelId: string | null,
+  work: (tx: PrismaClient) => Promise<T>,
+): Promise<T> {
+  return app.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT set_config('app.current_school_id', ${schoolId}, true)`;
+    if (gradeLevelId) {
+      await tx.$executeRaw`SELECT set_config('app.current_grade_level_id', ${gradeLevelId}, true)`;
+    }
+    return work(tx as unknown as PrismaClient);
+  });
+}
+
+describe('a girl only reaches her own grade', () => {
+  beforeAll(async () => {
+    for (const [id, name, order] of [
+      [GRADE_SIX, 'Grade 6', 6],
+      [GRADE_FOUR, 'Grade 4', 4],
+    ] as const) {
+      await owner.gradeLevel.upsert({
+        where: { id },
+        update: {},
+        create: { id, schoolId: SCHOOL_A, name, orderIndex: order },
+      });
+    }
+
+    for (const [courseId, gradeLevelId, unitId, title] of [
+      [COURSE_SIX, GRADE_SIX, UNIT_SIX, 'Sixth'],
+      [COURSE_FOUR, GRADE_FOUR, UNIT_FOUR, 'Fourth'],
+    ] as const) {
+      await owner.course.upsert({
+        where: { id: courseId },
+        update: {},
+        create: {
+          id: courseId,
+          title,
+          ownerSchoolId: SCHOOL_A,
+          isSharedMaster: false,
+          gradeLevelId,
+          status: 'PUBLISHED',
+        },
+      });
+      await owner.unit.upsert({
+        where: { id: unitId },
+        update: {},
+        create: {
+          id: unitId,
+          courseId,
+          orderIndex: 1,
+          title: `${title} unit`,
+          status: 'PUBLISHED',
+        },
+      });
+    }
+  });
+
+  it('shows a teacher, who has no grade, every course her school owns', async () => {
+    const titles = await asGrade(SCHOOL_A, null, (tx) =>
+      tx.course.findMany({ where: { id: { in: [COURSE_SIX, COURSE_FOUR] } } }),
+    );
+
+    expect(titles).toHaveLength(2);
+  });
+
+  it('shows a Grade 6 girl her own course and not the other', async () => {
+    const courses = await asGrade(SCHOOL_A, GRADE_SIX, (tx) =>
+      tx.course.findMany({ where: { id: { in: [COURSE_SIX, COURSE_FOUR] } } }),
+    );
+
+    expect(courses.map((c) => c.id)).toEqual([COURSE_SIX]);
+  });
+
+  it('still shows her a course from before grades existed', async () => {
+    // PRIVATE_COURSE_A carries no grade. A school part-way through defining
+    // them must not have its lessons disappear underneath its students.
+    const found = await asGrade(SCHOOL_A, GRADE_SIX, (tx) =>
+      tx.course.findUnique({ where: { id: PRIVATE_COURSE_A } }),
+    );
+
+    expect(found).not.toBeNull();
+  });
+
+  it('hides another grade’s unit, which no code asked it to do', async () => {
+    // Nothing in the query mentions a grade: units inherit the rule through
+    // the course lookup they already make. This is the whole point.
+    const units = await asGrade(SCHOOL_A, GRADE_FOUR, (tx) =>
+      tx.unit.findMany({ where: { id: { in: [UNIT_SIX, UNIT_FOUR] } } }),
+    );
+
+    expect(units.map((u) => u.id)).toEqual([UNIT_FOUR]);
+  });
+
+  it('hides it even when she names it by id', async () => {
+    const stolen = await asGrade(SCHOOL_A, GRADE_FOUR, (tx) =>
+      tx.unit.findUnique({ where: { id: UNIT_SIX } }),
+    );
+
+    expect(stolen).toBeNull();
+  });
+
+  it('keeps the school boundary underneath the grade one', async () => {
+    const fromOtherSchool = await asGrade(SCHOOL_B, GRADE_SIX, (tx) =>
+      tx.unit.findUnique({ where: { id: UNIT_SIX } }),
+    );
+
+    expect(fromOtherSchool).toBeNull();
+  });
+
+  /*
+    Cleared here, in dependency order, rather than left to the file's own
+    teardown. A grade that owns a course refuses to be deleted — deliberately,
+    because blanking the column would silently hand that course to every girl
+    in the school — and a school cannot be removed while its grades stand. In
+    production nothing deletes a school at all; it is disabled. Only a test
+    needs this, so only a test carries it.
+  */
+  afterAll(async () => {
+    await owner.unit.deleteMany({ where: { id: { in: [UNIT_SIX, UNIT_FOUR] } } });
+    await owner.course.deleteMany({ where: { id: { in: [COURSE_SIX, COURSE_FOUR] } } });
+    await owner.gradeLevel.deleteMany({ where: { id: { in: [GRADE_SIX, GRADE_FOUR] } } });
+  });
+});

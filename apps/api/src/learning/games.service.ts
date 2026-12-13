@@ -91,7 +91,7 @@ export class GamesService {
    * game is off or the words are missing.
    */
   async listForUnit(actor: CurrentUser, unitId: string): Promise<BonusGame[]> {
-    return this.prisma.forSchool(this.schoolOf(actor), async (tx) => {
+    return this.prisma.forStudent(this.schoolOf(actor), actor.userId, async (tx) => {
       const unit = await tx.unit.findFirst({
         where: { id: unitId, status: ContentStatus.PUBLISHED },
         select: { id: true },
@@ -156,7 +156,7 @@ export class GamesService {
   }> {
     const schoolId = this.schoolOf(actor);
 
-    return this.prisma.forSchool(schoolId, async (tx) => {
+    return this.prisma.forStudent(schoolId, actor.userId, async (tx) => {
       // Named against this school's own course, so a unit belonging to another
       // school is "not found" here exactly as it is everywhere else.
       const unit = await tx.unit.findFirst({
@@ -197,7 +197,7 @@ export class GamesService {
    * nothing should do.
    */
   async round(actor: CurrentUser, unitId: string, gameKey: string): Promise<BonusGameRound> {
-    return this.prisma.forSchool(this.schoolOf(actor), async (tx) => {
+    return this.prisma.forStudent(this.schoolOf(actor), actor.userId, async (tx) => {
       const unit = await tx.unit.findFirst({
         where: { id: unitId, status: ContentStatus.PUBLISHED },
         select: { id: true },
@@ -321,7 +321,7 @@ export class GamesService {
    * asked for, so starting again is a different walk.
    */
   async adventureRound(actor: CurrentUser, unitId: string): Promise<AdventureRound> {
-    return this.prisma.forSchool(this.schoolOf(actor), async (tx) => {
+    return this.prisma.forStudent(this.schoolOf(actor), actor.userId, async (tx) => {
       const unit = await tx.unit.findFirst({
         where: { id: unitId, status: ContentStatus.PUBLISHED },
         select: { id: true, title: true },
@@ -367,7 +367,7 @@ export class GamesService {
     questionId: string,
     response: unknown,
   ): Promise<AdventureAnswer> {
-    return this.prisma.forSchool(this.schoolOf(actor), async (tx) => {
+    return this.prisma.forStudent(this.schoolOf(actor), actor.userId, async (tx) => {
       const unit = await tx.unit.findFirst({
         where: { id: unitId, status: ContentStatus.PUBLISHED },
         select: { id: true },

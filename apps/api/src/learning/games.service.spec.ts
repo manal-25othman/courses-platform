@@ -120,6 +120,8 @@ function serviceOver(words: Word[], unitPublished = true, questions: QRow[] = []
 
   const prisma = {
     forSchool: async <T>(_s: string, work: (t: typeof tx) => Promise<T>) => work(tx),
+    forStudent: async <T>(_s: string, _user: string, work: (t: typeof tx) => Promise<T>) =>
+      work(tx),
   } as unknown as PrismaService;
 
   return new GamesService(prisma, engine, settings);
