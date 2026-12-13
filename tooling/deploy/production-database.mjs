@@ -80,10 +80,14 @@ function migrationsInRepository() {
 
 const EXPECTED = {
   migrations: migrationsInRepository(),
-  tables: 25,
-  policies: 34,
+  // 25 before grades. grade_levels and class_sections took it to 27, and each
+  // of them carries a tenant_isolation policy, so the policy count rose by two
+  // -- plus one for grade_isolation, the restrictive policy on courses that
+  // keeps a girl inside her own grade's curriculum.
+  tables: 27,
+  policies: 37,
   securityDefinerFunctions: 11,
-  forcedTables: 22,
+  forcedTables: 24,
   // The three that carry no policy on purpose: the migration ledger, and the
   // two token tables written before any school is known.
   withoutForcedRls: ['_prisma_migrations', 'password_reset_tokens', 'refresh_tokens'],
