@@ -154,7 +154,7 @@ export function transliterateWord(word: string): string {
  */
 export function usernameFromName(fullName: string): string {
   const words = fullName
-    .split(/[\s ]+/)
+    .split(/[\s\u00a0]+/)
     .map((word) => word.trim())
     .filter((word) => word.length > 0 && !CONNECTORS.has(word.replace(DIACRITICS, '')));
 

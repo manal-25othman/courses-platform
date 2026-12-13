@@ -75,10 +75,20 @@ async function renewSession(): Promise<boolean> {
 const NO_RENEW = ['/auth/login', '/auth/refresh', '/auth/logout'];
 
 async function request<T>(path: string, init: RequestInit = {}, allowRenew = true): Promise<T> {
+  // A file goes up as FormData, and the browser writes that request's own
+  // Content-Type -- including the boundary marker that says where each part
+  // begins. Naming the type here would overwrite it with one that has no
+  // boundary, and the upload arrives as something the server cannot take
+  // apart.
+  const sendingAFile = init.body instanceof FormData;
+
   const response = await fetch(`${BASE}${path}`, {
     ...init,
     credentials: 'include',
-    headers: { 'Content-Type': 'application/json', ...(init.headers ?? {}) },
+    headers: {
+      ...(sendingAFile ? {} : { 'Content-Type': 'application/json' }),
+      ...(init.headers ?? {}),
+    },
   });
 
   // The access token is short-lived on purpose. When it expires, renew quietly
@@ -98,6 +108,66 @@ async function request<T>(path: string, init: RequestInit = {}, allowRenew = tru
   return body as T;
 }
 
+/**
+ * Sends a file.
+ *
+ * The Content-Type is left off deliberately. The browser writes it itself for
+ * a FormData body, with the boundary marker the server needs to find where
+ * each part begins; setting it by hand omits the boundary and the upload
+ * arrives unreadable.
+ */
+async function upload<T>(path: string, form: FormData): Promise<T> {
+  return request<T>(path, { method: 'POST', body: form });
+}
+
+/**
+ * Asks for a file and hands it to the browser to save.
+ *
+ * Fetched rather than linked, because the request needs the session cookie and
+ * the server names the file in a header. A plain link would work for the
+ * template and not for the sheet of accounts, which is a POST carrying the
+ * passwords, so both go through here and behave the same way.
+ */
+async function download(path: string, body: unknown, fallbackName: string): Promise<void> {
+  const response = await fetch(`${BASE}${path}`, {
+    method: body === undefined ? 'GET' : 'POST',
+    credentials: 'include',
+    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+
+  if (!response.ok) {
+    const failed = await response.json().catch(() => null);
+    throw new ApiError(readError(failed, response.status), response.status);
+  }
+
+  const blob = await response.blob();
+  const address = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = address;
+  link.download = nameFromHeader(response.headers.get('Content-Disposition'), fallbackName);
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  // Released on the next tick: revoking it immediately races the click.
+  setTimeout(() => URL.revokeObjectURL(address), 0);
+}
+
+/** The filename the server chose, where it gave one. */
+function nameFromHeader(header: string | null, fallback: string): string {
+  if (!header) return fallback;
+  // The RFC 5987 form first, which is the one that can carry Arabic.
+  const encoded = /filename\*=UTF-8''([^;]+)/i.exec(header)?.[1];
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded);
+    } catch {
+      // A malformed header is not worth failing a download over.
+    }
+  }
+  return /filename="([^"]+)"/i.exec(header)?.[1] ?? fallback;
+}
+
 export const api = {
   get: <T>(path: string) => request<T>(path),
   post: <T>(path: string, body?: unknown) =>
@@ -105,6 +175,8 @@ export const api = {
   patch: <T>(path: string, body: unknown) =>
     request<T>(path, { method: 'PATCH', body: JSON.stringify(body) }),
   del: <T>(path: string) => request<T>(path, { method: 'DELETE' }),
+  upload,
+  download,
 };
 
 /**
@@ -883,4 +955,62 @@ export interface AdventureAnswer {
   questionId: string;
   correct: boolean;
   hint: string | null;
+}
+
+/** A grade a school teaches, with the classes inside it. */
+export interface GradeLevel {
+  id: string;
+  name: string;
+  orderIndex: number;
+  status: 'ACTIVE' | 'DISABLED';
+  students: number;
+  sections: ClassSection[];
+}
+
+export interface ClassSection {
+  id: string;
+  name: string;
+  orderIndex: number;
+  status: 'ACTIVE' | 'DISABLED';
+  students: number;
+}
+
+/** One row of the register she uploaded, as the API read it. */
+export interface ImportRow {
+  /** Her row number in her own file. */
+  line: number;
+  fullName: string;
+  className: string;
+  username: string;
+  /** True when the sign-in name came from her file rather than from the name. */
+  usernameFromFile: boolean;
+  /** Why this row cannot be created. Empty means it can. */
+  problems: string[];
+  /** Worth her eye, but not in the way. */
+  notes: string[];
+  ready: boolean;
+}
+
+export interface ImportPreview {
+  gradeName: string;
+  rows: ImportRow[];
+  /** Rows her file had that are not girls: a total, a spacer, a stray note. */
+  skipped: number;
+  ready: number;
+  blocked: number;
+  /** Classes her file names that this grade does not have yet. */
+  newClasses: string[];
+}
+
+/**
+ * One account, once.
+ *
+ * The password is here because it is nowhere else: it was generated, hashed
+ * and forgotten, and this reply is the only time it exists in readable form.
+ */
+export interface CreatedAccount {
+  fullName: string;
+  className: string;
+  username: string;
+  password: string;
 }

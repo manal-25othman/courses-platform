@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useState, FormEvent } from 'react';
 import { api, ApiError, AssignableStudent, homeFor, Me, Student, Teacher } from '@/lib/api';
@@ -269,6 +270,12 @@ export default function StudentsPage() {
           <button className="primary" onClick={() => setAdding((open) => !open)}>
             {adding ? 'Close' : 'Add a student'}
           </button>
+          {/* One girl at a time is the form above. A whole class is a file,
+              and typing thirty names into that form is not a thing anybody
+              does twice. */}
+          <Link className="button-link" href="/students/import">
+            Add a class from a file
+          </Link>
         </div>
 
         {adding && (

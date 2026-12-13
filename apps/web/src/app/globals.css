@@ -1708,6 +1708,36 @@ th button.sortcol .dir { font-size: .7rem; color: var(--brand); }
 }
 
 /* ==========================================================================
+   IMPORTING A CLASS
+   A register the school already keeps, read back to the teacher row by row
+   before anything is created. The table is the screen: it has to hold an
+   Arabic name, an English sign-in name she can edit, and a sentence about
+   what is wrong with the row, all legibly, side by side.
+
+   The names below are prefixed because this is a table inside a product
+   that already has cells called things like "cell-state" meaning something
+   else entirely, and a td that quietly inherits display:flex from another
+   screen's rule stops being a table cell at all.
+   ========================================================================== */
+.import-rows input { width: 100%; min-width: 7rem; }
+/* A name is Arabic and a sign-in name is not. Each box is told which way it
+   runs rather than left to the page it sits in, so a name ending in a
+   bracket or a number does not jump to the wrong end of its own box. */
+.import-rows .imp-name input { direction: rtl; text-align: right; }
+.import-rows .imp-user input {
+  direction: ltr; text-align: left; font-family: ui-monospace, monospace;
+}
+.import-rows .imp-line { color: var(--ink-3); font-variant-numeric: tabular-nums; width: 3rem; }
+.import-rows .imp-class { white-space: nowrap; }
+/* Several things can be wrong with one row, and each is its own sentence.
+   The stack is a div inside the cell, never the cell itself. */
+.import-rows .imp-state { display: grid; gap: var(--s1); justify-items: start; }
+.import-rows .imp-state .step { text-align: start; white-space: normal; }
+.import-rows .imp-drop { width: 1%; }
+.import-rows .imp-drop button { white-space: nowrap; }
+.import-rows tr[data-state='stuck'] .imp-user input { border-color: var(--warn); }
+
+/* ==========================================================================
    STUDENT DETAIL
    Opened from a row on Class Progress, so it speaks the same language: the
    same state words, the same amber for "worth a look", the same mint for

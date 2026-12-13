@@ -21,6 +21,22 @@ describe('reading the register a teacher sends', () => {
     expect(rows[1]).toMatchObject({ username: 'turaf.sultan', usernameFromFile: true });
   });
 
+  it('reads a heading that says the same thing in two languages', () => {
+    // The template this platform hands out is headed in both, because the
+    // teacher is the join between an English screen and an Arabic register.
+    const { rows } = readRoster([
+      ['Student name / اسم الطالبة', 'Class / الفصل', 'Sign-in name / اسم الدخول (optional)'],
+      ['نورة فيصل', 'سادس ب', 'noura.f'],
+    ]);
+
+    expect(rows[0]).toMatchObject({
+      fullName: 'نورة فيصل',
+      className: 'سادس ب',
+      username: 'noura.f',
+      usernameFromFile: true,
+    });
+  });
+
   it('reads her own headings, in her own order', () => {
     // Nobody renames their columns to match a template. The headings here are
     // a real school's: the class first, and "الاسم" for the name.

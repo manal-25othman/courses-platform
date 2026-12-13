@@ -84,9 +84,15 @@ function columnsFromHeadings(row: string[]): Columns | null {
 
   row.forEach((cell, index) => {
     const shape = headingShape(cell);
-    for (const key of ['username', 'fullName', 'className'] as const) {
-      // Username before name, because "اسم الدخول" contains "اسم".
-      if (found[key] === -1 && HEADINGS[key].includes(shape)) {
+    // Matched by containment rather than equality, so a column headed in both
+    // languages -- "Student name / اسم الطالبة", which is how the template
+    // this platform hands out is headed -- is understood.
+    //
+    // The order is the whole correctness of it. "اسم الدخول" contains "اسم",
+    // and "username" contains "name", so the narrower meaning has to be tried
+    // first or every sign-in column would be read as a name column.
+    for (const key of ['username', 'className', 'fullName'] as const) {
+      if (found[key] === -1 && HEADINGS[key].some((word) => shape.includes(word))) {
         found[key] = index;
         matches += 1;
         return;

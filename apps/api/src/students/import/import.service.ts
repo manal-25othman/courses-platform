@@ -24,8 +24,20 @@ const HASH_AT_A_TIME = 4;
 export const MAX_FILE_BYTES = 2 * 1024 * 1024;
 
 /** The column headings the template carries, and the width each needs. */
-const TEMPLATE_HEADER = ['اسم الطالبة', 'الفصل', 'اسم الدخول (اختياري)'];
-const TEMPLATE_WIDTHS = [36, 14, 26];
+/**
+ * The template's headings, in both languages.
+ *
+ * The platform speaks English and the register is Arabic, and the teacher
+ * reading this file is the join between them. Both words in each heading, so
+ * neither of them has to be guessed at -- and the reader matches a heading by
+ * what it contains, which is what lets a heading say two things at once.
+ */
+const TEMPLATE_HEADER = [
+  'Student name / اسم الطالبة',
+  'Class / الفصل',
+  'Sign-in name / اسم الدخول (optional)',
+];
+const TEMPLATE_WIDTHS = [38, 20, 32];
 
 /** What a teacher is shown about one row before anything is created. */
 export interface PreviewRow extends RosterRow {
@@ -333,9 +345,13 @@ export class StudentsImportService {
     return writeWorkbook(
       [...byClass.entries()].map(([name, students]) => ({
         name,
-        header: ['اسم الطالبة', 'اسم الدخول', 'كلمة المرور المؤقتة'],
+        header: [
+          'Student name / اسم الطالبة',
+          'Sign-in name / اسم الدخول',
+          'Temporary password / كلمة المرور المؤقتة',
+        ],
         rows: students.map((student) => [student.fullName, student.username, student.password]),
-        widths: [36, 26, 22],
+        widths: [38, 28, 32],
       })),
     );
   }

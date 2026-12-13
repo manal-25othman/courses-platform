@@ -246,7 +246,11 @@ describe('importing a register', () => {
     ]);
 
     const sheet = readFirstSheet(file);
-    expect(sheet[0]).toEqual(['اسم الطالبة', 'اسم الدخول', 'كلمة المرور المؤقتة']);
+    expect(sheet[0]).toEqual([
+      'Student name / اسم الطالبة',
+      'Sign-in name / اسم الدخول',
+      'Temporary password / كلمة المرور المؤقتة',
+    ]);
     expect(sheet[1]).toEqual(['ليان عبدالله', 'layan.a', 'abc123']);
   });
 
