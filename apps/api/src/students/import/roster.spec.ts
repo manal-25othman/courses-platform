@@ -37,6 +37,63 @@ describe('reading the register a teacher sends', () => {
     });
   });
 
+  it('reads a register that opens with a title above the headings', () => {
+    // A school register is headed the way a school heads a document: the
+    // title first, then the columns. The title holds the word "الصف", so a
+    // reader that takes the first row for its headings reads this file as
+    // having a class column and nothing else -- and every girl in it
+    // disappears. This is the commonest shape a real register arrives in.
+    const { rows, skipped } = readRoster([
+      ['كشف طالبات الصف السادس — الفصل الدراسي الثاني', '', ''],
+      ['الفصل', 'الاسم', 'اسم الدخول'],
+      ['سادس أ', 'ليان بنت عبدالله بن ناصر', ''],
+      ['سادس ب', 'لمى بنت تركي الغامدي', ''],
+    ]);
+
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({
+      line: 3,
+      fullName: 'ليان بنت عبدالله بن ناصر',
+      className: 'سادس أ',
+      username: 'layan.abdullah',
+    });
+    expect(skipped).toBe(0);
+  });
+
+  it('does not take an empty column for the class', () => {
+    // A register often carries a column the school left blank. It repeats
+    // perfectly, which is exactly what a class column looks like, so without
+    // a guard it wins and every girl comes out with no class at all.
+    const { rows } = readRoster([
+      ['ليان عبدالله', 'سادس أ', ''],
+      ['ترف سلطان', 'سادس أ', ''],
+      ['نورة فيصل', 'سادس أ', ''],
+      ['جوري سعد', 'سادس أ', ''],
+      ['رهف ماجد', 'سادس ب', ''],
+      ['لمى تركي', 'سادس ب', ''],
+    ]);
+
+    expect(rows[0]).toMatchObject({ fullName: 'ليان عبدالله', className: 'سادس أ' });
+    expect(rows[4]).toMatchObject({ fullName: 'رهف ماجد', className: 'سادس ب' });
+  });
+
+  it('does not read a line of prose as a heading row', () => {
+    // Nothing here is a heading: the first line simply mentions a class. The
+    // columns have to be worked out from the cells instead, and the title
+    // must not be eaten as though it were a heading row.
+    const { rows } = readRoster([
+      ['ليان عبدالله', 'سادس أ'],
+      ['ترف سلطان', 'سادس أ'],
+      ['نورة فيصل', 'سادس أ'],
+      ['جوري سعد', 'سادس أ'],
+      ['رهف ماجد', 'سادس ب'],
+      ['لمى تركي', 'سادس ب'],
+    ]);
+
+    expect(rows).toHaveLength(6);
+    expect(rows[0]).toMatchObject({ fullName: 'ليان عبدالله', className: 'سادس أ' });
+  });
+
   it('reads her own headings, in her own order', () => {
     // Nobody renames their columns to match a template. The headings here are
     // a real school's: the class first, and "الاسم" for the name.

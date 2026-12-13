@@ -22,6 +22,17 @@ const USERNAME = /^[a-zA-Z0-9._-]{3,50}$/;
 
 export const MAX_ROWS = 500;
 
+/**
+ * How long a cell may be and still be read as a heading, and how many lines
+ * of preamble may sit above the heading row.
+ *
+ * "Student name / اسم الطالبة" is twenty-odd characters once its spaces are
+ * taken out; a title across the top of a register is far longer. Two lines of
+ * preamble covers a title and a term beneath it.
+ */
+const MAX_HEADING_SHAPE = 40;
+const MAX_PREAMBLE_ROWS = 2;
+
 /** Headings that name each column, in both languages and the usual variants. */
 const HEADINGS: Record<'className' | 'fullName' | 'username', string[]> = {
   className: ['الفصل', 'الشعبة', 'الشعبه', 'الصف', 'class', 'section', 'group'],
@@ -80,10 +91,14 @@ interface Columns {
  */
 function columnsFromHeadings(row: string[]): Columns | null {
   const found: Columns = { className: -1, fullName: -1, username: -1 };
-  let matches = 0;
 
   row.forEach((cell, index) => {
     const shape = headingShape(cell);
+    // A heading is a label, not a sentence. Without this, the title a school
+    // writes across the top of its register -- "كشف طالبات الصف السادس" --
+    // counts as a class heading, because it contains the word "الصف".
+    if (shape.length > MAX_HEADING_SHAPE) return;
+
     // Matched by containment rather than equality, so a column headed in both
     // languages -- "Student name / اسم الطالبة", which is how the template
     // this platform hands out is headed -- is understood.
@@ -94,13 +109,35 @@ function columnsFromHeadings(row: string[]): Columns | null {
     for (const key of ['username', 'className', 'fullName'] as const) {
       if (found[key] === -1 && HEADINGS[key].some((word) => shape.includes(word))) {
         found[key] = index;
-        matches += 1;
         return;
       }
     }
   });
 
-  return matches > 0 ? found : null;
+  // One matched word is not a heading row. A row of real headings says where
+  // the names are, or else says both which class and which sign-in name --
+  // anything less is a line of prose with a word in common.
+  const isHeadingRow =
+    found.fullName >= 0 || (found.className >= 0 && found.username >= 0);
+
+  return isHeadingRow ? found : null;
+}
+
+/**
+ * Finds the heading row, which is not always the first row.
+ *
+ * A register as often as not opens with a title, sometimes a second line
+ * giving the term or the teacher, and only then the headings. Looking only at
+ * the first row means reading such a file as having no headings at all, and
+ * then reading its title as a girl.
+ */
+function findHeadings(rows: Grid): { columns: Columns; at: number } | null {
+  const depth = Math.min(rows.length, MAX_PREAMBLE_ROWS + 1);
+  for (let at = 0; at < depth; at += 1) {
+    const columns = columnsFromHeadings(rows[at]);
+    if (columns) return { columns, at };
+  }
+  return null;
 }
 
 /**
@@ -134,9 +171,16 @@ function columnsFromContent(rows: Grid): Columns {
     .filter((score) => score.index !== nameColumn.index && score.username > 0.8)
     .sort((a, b) => b.username - a.username)[0];
   // A class repeats: thirty girls, one class. The least varied column left.
+  //
+  // An empty column is not the least varied one; it is no column at all. It
+  // scores zero on everything, which would otherwise win this outright and
+  // leave every girl with no class.
   const classColumn = [...scores]
     .filter(
-      (score) => score.index !== nameColumn.index && score.index !== usernameColumn?.index,
+      (score) =>
+        score.distinct > 0 &&
+        score.index !== nameColumn.index &&
+        score.index !== usernameColumn?.index,
     )
     .sort((a, b) => a.distinct - b.distinct)[0];
 
@@ -182,17 +226,17 @@ export function readRoster(grid: Grid, reserved: Set<string> = new Set()): Roste
     return { rows: [], skipped: 0 };
   }
 
-  const headings = columnsFromHeadings(nonEmpty[0]);
-  const body = headings ? nonEmpty.slice(1) : nonEmpty;
-  const columns = headings ?? columnsFromContent(body);
+  const headings = findHeadings(nonEmpty);
+  const body = headings ? nonEmpty.slice(headings.at + 1) : nonEmpty;
+  const columns = headings ? headings.columns : columnsFromContent(body);
 
   const taken = new Set(reserved);
   const rows: RosterRow[] = [];
   let skipped = 0;
 
   body.forEach((row, index) => {
-    // The line number in her file, counting the heading row if there was one.
-    const line = index + 1 + (headings ? 1 : 0);
+    // The line number in her file, counting whatever stood above the names.
+    const line = index + 1 + (headings ? headings.at + 1 : 0);
     const fullName = (row[columns.fullName] ?? '').trim();
     const className = columns.className >= 0 ? (row[columns.className] ?? '').trim() : '';
     const given = columns.username >= 0 ? (row[columns.username] ?? '').trim() : '';
