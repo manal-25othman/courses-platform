@@ -9,6 +9,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Query,
   Res,
 } from '@nestjs/common';
 import { Response } from 'express';
@@ -56,22 +57,22 @@ export class ContentController {
 
   @Roles(...EVERYONE)
   @Get('units')
-  async listUnits(@CurrentUser() actor: Actor) {
-    return this.content.listUnits(actor);
+  async listUnits(@CurrentUser() actor: Actor, @Query('grade') grade?: string) {
+    return this.content.listUnits(actor, grade);
   }
 
   /** The course this school works in. Its title is data, never a constant. */
   @Roles(...EVERYONE)
   @Get('course')
-  async course(@CurrentUser() actor: Actor) {
-    return this.content.currentCourse(actor);
+  async course(@CurrentUser() actor: Actor, @Query('grade') grade?: string) {
+    return this.content.currentCourse(actor, grade);
   }
 
   /** The course and what each unit holds, for the teacher's Curriculum screen. */
   @Roles(...TEACHER)
   @Get('overview')
-  async overview(@CurrentUser() actor: Actor) {
-    return this.content.curriculumOverview(actor);
+  async overview(@CurrentUser() actor: Actor, @Query('grade') grade?: string) {
+    return this.content.curriculumOverview(actor, grade);
   }
 
   /** The pass mark and attempt limit that will govern this unit's test. */
@@ -101,8 +102,12 @@ export class ContentController {
 
   @Roles(...TEACHER)
   @Post('units')
-  async createUnit(@CurrentUser() actor: Actor, @Body() dto: CreateUnitDto) {
-    return this.content.createUnit(actor, dto);
+  async createUnit(
+    @CurrentUser() actor: Actor,
+    @Body() dto: CreateUnitDto,
+    @Query('grade') grade?: string,
+  ) {
+    return this.content.createUnit(actor, dto, grade);
   }
 
   @Roles(...TEACHER)

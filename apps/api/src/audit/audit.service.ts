@@ -36,6 +36,14 @@ export const AUDIT_ACTIONS = {
   TEACHER_DELETED: 'teacher.deleted',
   TEACHER_RESTORED: 'teacher.restored',
   TEACHER_PASSWORD_RESET: 'teacher.password_reset',
+  // The shape of a school: which years it teaches, and the classes inside
+  // them. Rare actions with wide consequences -- a grade owns a curriculum --
+  // so each one is written down.
+  GRADE_CREATED: 'grade.created',
+  GRADE_UPDATED: 'grade.updated',
+  SECTION_CREATED: 'section.created',
+  SECTION_UPDATED: 'section.updated',
+
   CONTENT_CREATED: 'content.created',
   CONTENT_UPDATED: 'content.updated',
   CONTENT_DELETED: 'content.deleted',

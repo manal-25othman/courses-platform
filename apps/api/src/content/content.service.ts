@@ -120,12 +120,41 @@ export class ContentService {
    * material is a separate, deliberate act, not something course resolution
    * does on its own.
    */
-  async currentCourse(actor: CurrentUser) {
+  /*
+    A grade, when one is named, picks the course out instead.
+
+    Naming one is the only thing that changes behaviour. Without it this
+    answers exactly as it always did — the oldest course the school owns,
+    whatever grade it carries — because a school part-way through defining
+    grades still has a course from before them, and resolving to "the course
+    for grade X" there would find none and helpfully create a second, empty
+    one beside the real curriculum.
+
+    So: a teacher with one grade, or none, is unaffected. A teacher with two
+    says which she is working in, and gets that one.
+  */
+  async currentCourse(actor: CurrentUser, gradeLevelId?: string | null) {
     const schoolId = this.schoolOf(actor);
 
     return this.prisma.forSchool(schoolId, async (tx) => {
+      if (gradeLevelId) {
+        // Resolved inside the scoped transaction, so a grade belonging to
+        // another school is not found rather than refused — the same shape
+        // every other cross-tenant lookup here takes.
+        const grade = await tx.gradeLevel.findFirst({
+          where: { id: gradeLevelId, schoolId },
+        });
+
+        if (!grade) {
+          throw new NotFoundException('That grade is not one of yours.');
+        }
+      }
+
       const existing = await tx.course.findFirst({
-        where: { ownerSchoolId: schoolId },
+        where: {
+          ownerSchoolId: schoolId,
+          ...(gradeLevelId ? { gradeLevelId } : {}),
+        },
         orderBy: { createdAt: 'asc' },
       });
       if (existing) return existing;
@@ -138,6 +167,7 @@ export class ContentService {
         data: {
           title: 'TOP GOAL',
           ownerSchoolId: schoolId,
+          gradeLevelId: gradeLevelId ?? null,
           // A school's own curriculum is private to it.
           isSharedMaster: false,
           status: ContentStatus.DRAFT,
@@ -148,8 +178,8 @@ export class ContentService {
 
   // --- Units ---------------------------------------------------------------
 
-  async listUnits(actor: CurrentUser) {
-    const course = await this.currentCourse(actor);
+  async listUnits(actor: CurrentUser, gradeLevelId?: string | null) {
+    const course = await this.currentCourse(actor, gradeLevelId);
 
     return this.prisma.forSchool(this.schoolOf(actor), (tx) =>
       tx.unit.findMany({
@@ -174,8 +204,8 @@ export class ContentService {
    * Everything returned is counted from stored rows. Nothing here judges the
    * material — how a teacher reads "no test questions yet" is her business.
    */
-  async curriculumOverview(actor: CurrentUser) {
-    const course = await this.currentCourse(actor);
+  async curriculumOverview(actor: CurrentUser, gradeLevelId?: string | null) {
+    const course = await this.currentCourse(actor, gradeLevelId);
     const schoolId = this.schoolOf(actor);
     const statuses = this.visibleStatuses(actor);
 
@@ -394,8 +424,8 @@ export class ContentService {
     });
   }
 
-  async createUnit(actor: CurrentUser, dto: CreateUnitDto) {
-    const course = await this.currentCourse(actor);
+  async createUnit(actor: CurrentUser, dto: CreateUnitDto, gradeLevelId?: string | null) {
+    const course = await this.currentCourse(actor, gradeLevelId);
     const schoolId = this.schoolOf(actor);
 
     const unit = await this.prisma.forSchool(schoolId, async (tx) => {
