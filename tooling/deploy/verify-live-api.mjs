@@ -107,6 +107,11 @@ async function main() {
     '/teachers/me',
     '/messages/mine',
     '/auth/me',
+    // Grades, and the register import. These two also say which build is
+    // answering: on a service that predates them the path is unknown, so it
+    // answers 404 rather than 401, and this reads as a route left open.
+    '/grades',
+    '/students/import/template',
   ];
 
   const open = [];
