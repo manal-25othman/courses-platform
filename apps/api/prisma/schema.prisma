@@ -103,10 +103,78 @@ model School {
   createdAt DateTime   @default(now()) @map("created_at")
   updatedAt DateTime   @updatedAt @map("updated_at")
 
-  users    User[]
-  messages Message[]
+  users       User[]
+  messages    Message[]
+  gradeLevels GradeLevel[]
+  sections    ClassSection[]
 
   @@map("schools")
+}
+
+/// A grade a school teaches — "Grade 4", "Grade 6".
+///
+/// A grade owns a curriculum: two grades are two courses, and a girl sees
+/// only her own. This is the dimension the platform was missing, and the
+/// reason a teacher with two grades could not use one account for both.
+///
+/// Null everywhere it is referenced, so a school that has never defined a
+/// grade behaves exactly as it did before this existed. That is what makes
+/// the migration safe to run under a school already in use.
+model GradeLevel {
+  id         String     @id @default(uuid()) @db.Uuid
+  schoolId   String     @map("school_id") @db.Uuid
+  /// As the teacher writes it, and as her students read it.
+  name       String
+  orderIndex Int        @map("order_index")
+  status     UserStatus @default(ACTIVE)
+  createdAt  DateTime   @default(now()) @map("created_at")
+  updatedAt  DateTime   @updatedAt @map("updated_at")
+
+  school   School           @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  sections ClassSection[]
+  courses  Course[]
+  students StudentProfile[]
+
+  @@unique([schoolId, name])
+  // Courses carry (gradeLevelId, ownerSchoolId) and point at this pair, so a
+  // course cannot be given a grade belonging to another school. Declared
+  // rather than checked in code, because the code that forgets is the code
+  // that ships.
+  @@unique([id, schoolId])
+  @@index([schoolId, orderIndex])
+  @@map("grade_levels")
+}
+
+/// One class inside a grade — "6A", "6B", "6C".
+///
+/// A grouping and nothing more. Every section of a grade studies the same
+/// units, sits the same test and is measured the same way: the section exists
+/// so a teacher can tell three sets of thirty girls apart, not so they can be
+/// taught differently. Conflating it with the grade would give each section
+/// its own curriculum, which is the opposite of what a section is.
+model ClassSection {
+  id           String     @id @default(uuid()) @db.Uuid
+  /// Carried, rather than reached through the grade, because every row-level
+  /// policy in this database keys on school_id and one that has to join to
+  /// find it is one more place to get it wrong.
+  schoolId     String     @map("school_id") @db.Uuid
+  gradeLevelId String     @map("grade_level_id") @db.Uuid
+  name         String
+  orderIndex   Int        @map("order_index")
+  status       UserStatus @default(ACTIVE)
+  createdAt    DateTime   @default(now()) @map("created_at")
+  updatedAt    DateTime   @updatedAt @map("updated_at")
+
+  school     School           @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  gradeLevel GradeLevel       @relation(fields: [gradeLevelId], references: [id], onDelete: Cascade)
+  students   StudentProfile[]
+
+  @@unique([gradeLevelId, name])
+  // Students carry (classSectionId, gradeLevelId) and point at this pair, so
+  // a girl cannot be put in 6B while her grade says Grade 4.
+  @@unique([id, gradeLevelId])
+  @@index([schoolId])
+  @@map("class_sections")
 }
 
 /// A sign-in identity. One row per person, whatever their role.
@@ -196,10 +264,25 @@ model StudentProfile {
   /// students, not the whole school.
   assignedTeacherId String? @map("assigned_teacher_id") @db.Uuid
 
+  /// Which grade's curriculum she sees. Null means the school has not defined
+  /// grades, and she sees what she saw before any of this existed.
+  gradeLevelId   String? @map("grade_level_id") @db.Uuid
+  /// Which class she is in. Never changes what she studies — only how her
+  /// teacher groups her. Null is ordinary: a grade need not have sections.
+  classSectionId String? @map("class_section_id") @db.Uuid
+
   user            User            @relation(fields: [userId], references: [id], onDelete: Cascade)
   assignedTeacher TeacherProfile? @relation(fields: [assignedTeacherId], references: [userId])
+  // Restrict, not the default SetNull. Deleting a grade or a section would
+  // otherwise quietly blank the column on every girl in it — and a girl whose
+  // grade has silently become null sees another grade's units the next time
+  // she opens the app. Refusing the delete makes somebody move her first.
+  gradeLevel      GradeLevel?     @relation(fields: [gradeLevelId], references: [id], onDelete: Restrict)
+  classSection    ClassSection?   @relation(fields: [classSectionId, gradeLevelId], references: [id, gradeLevelId], onDelete: Restrict)
 
   @@index([assignedTeacherId])
+  @@index([gradeLevelId])
+  @@index([classSectionId])
   @@map("student_profiles")
 }
 
@@ -288,13 +371,22 @@ model Course {
   /// Set on a copy, pointing at the master it came from.
   sourceCourseId String? @map("source_course_id") @db.Uuid
 
+  /// The grade this curriculum is for.
+  ///
+  /// Null is the school that has never defined grades, and its one course is
+  /// resolved the way it always was. Once grades exist, a course belongs to
+  /// exactly one, and that is what decides which girls can see its units.
+  gradeLevelId   String? @map("grade_level_id") @db.Uuid
+
   status    ContentStatus @default(DRAFT)
   createdAt DateTime      @default(now()) @map("created_at")
   updatedAt DateTime      @updatedAt @map("updated_at")
 
-  units Unit[]
+  units      Unit[]
+  gradeLevel GradeLevel? @relation(fields: [gradeLevelId, ownerSchoolId], references: [id, schoolId])
 
   @@index([ownerSchoolId])
+  @@index([gradeLevelId])
   @@map("courses")
 }
 
