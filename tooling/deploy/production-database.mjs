@@ -461,12 +461,115 @@ async function usernameCollisions(db) {
   `);
 }
 
+/**
+ * What each course holds, and who can actually see it.
+ *
+ * Written for one question the counts cannot answer: a girl opens the app,
+ * finds Unit 1 and nothing after it — where did the rest of her course go? A
+ * unit reaches her only when three things hold at once. It is PUBLISHED; it
+ * sits in a course her own school owns, not in the shared master library;
+ * and that course is for her grade, or for no grade at all.
+ *
+ * So this prints those three things per unit, and how much published material
+ * each unit holds. It names no girl: there are titles, states and counts here
+ * and nothing else. A content report is not a reason to export a class list.
+ */
+async function courseContent(db) {
+  return db.$queryRawUnsafe(`
+    SELECT
+      coalesce(s.name, '(no school)')      AS school,
+      c.title                              AS course,
+      c.status::text                       AS course_status,
+      c.is_shared_master                   AS shared_master,
+      coalesce(cg.name, '(no grade)')      AS course_grade,
+      u.order_index                        AS idx,
+      u.title                              AS unit,
+      u.status::text                       AS unit_status,
+      u.counts_toward_completion           AS counts,
+      (SELECT count(*) FROM vocabulary_items v
+         WHERE v.unit_id = u.id AND v.status = 'PUBLISHED')  AS words,
+      (SELECT count(*) FROM unit_sections x
+         WHERE x.unit_id = u.id AND x.status = 'PUBLISHED')  AS sections,
+      (SELECT count(*) FROM questions q
+         WHERE q.unit_id = u.id AND q.status = 'PUBLISHED')  AS questions
+    FROM units u
+    JOIN courses c ON c.id = u.course_id
+    LEFT JOIN schools s ON s.id = c.owner_school_id
+    LEFT JOIN grade_levels cg ON cg.id = c.grade_level_id
+    ORDER BY 1, 2, u.order_index
+  `);
+}
+
+/**
+ * How many girls sit in each grade, so a course's grade can be read against
+ * the grades there are girls in. Counts only, and never a name.
+ */
+async function gradeSpread(db) {
+  return db.$queryRawUnsafe(`
+    SELECT
+      coalesce(s.name, '(no school)')  AS school,
+      coalesce(g.name, '(no grade)')   AS grade,
+      count(*)                         AS students
+    FROM student_profiles p
+    JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+    LEFT JOIN schools s ON s.id = u.school_id
+    LEFT JOIN grade_levels g ON g.id = p.grade_level_id
+    GROUP BY 1, 2
+    ORDER BY 1, 2
+  `);
+}
+
+/** Prints the content report, and says what it means for a student. */
+async function reportContent(db) {
+  const units = await courseContent(db);
+
+  if (units.length === 0) {
+    console.log('No units at all. Nothing is published because nothing exists yet.');
+    return;
+  }
+
+  let course = null;
+  for (const row of units) {
+    const heading = `${row.school} — "${row.course}"`;
+    if (heading !== course) {
+      course = heading;
+      console.log(`\n${heading}`);
+      console.log(
+        `  course: ${row.course_status}, grade: ${row.course_grade}` +
+          `${row.shared_master ? ', SHARED MASTER — its units do not reach a student' : ''}`,
+      );
+    }
+
+    const held = `${row.words} words, ${row.sections} sections, ${row.questions} questions`;
+    console.log(
+      `    ${String(row.idx).padStart(2)}. ${row.unit}` +
+        `  [${row.unit_status}${row.counts ? '' : ', does not count'}]  ${held}`,
+    );
+  }
+
+  const live = units.filter((row) => row.unit_status === 'PUBLISHED' && !row.shared_master);
+  console.log(
+    `\n${live.length} of ${units.length} units are published in a school's own course.`,
+  );
+  console.log('Those are the only ones a student can open. Everything else is invisible to her:');
+  console.log('a DRAFT unit is one the teacher has not published, and a unit in the shared');
+  console.log('master library is read by no student until the school has its own copy.\n');
+
+  console.log('Girls per grade (counts only):');
+  for (const row of await gradeSpread(db)) {
+    console.log(`  ${row.school} — ${row.grade}: ${row.students}`);
+  }
+  console.log(
+    '\nA girl sees a course only where its grade is hers, or where one of the two has none.',
+  );
+}
+
 async function main() {
   const mode = process.argv[2];
 
-  if (mode !== 'check' && mode !== 'apply' && mode !== 'usernames') {
+  if (mode !== 'check' && mode !== 'apply' && mode !== 'usernames' && mode !== 'content') {
     console.error(
-      'Usage: DIRECT_URL=… node tooling/deploy/production-database.mjs <check|apply|usernames>',
+      'Usage: DIRECT_URL=… node tooling/deploy/production-database.mjs <check|apply|usernames|content>',
     );
     process.exit(2);
   }
@@ -490,7 +593,9 @@ async function main() {
         ? 'APPLY MIGRATIONS'
         : mode === 'usernames'
           ? 'read-only username collision check'
-          : 'read-only check'
+          : mode === 'content'
+            ? 'read-only course content report'
+            : 'read-only check'
     }\n`,
   );
 
@@ -499,6 +604,16 @@ async function main() {
     needs none applied, which is the point: it is what tells you whether the
     case-insensitive migration is safe to apply at all.
   */
+  if (mode === 'content') {
+    const db = new PrismaClient({ datasourceUrl: url });
+    try {
+      await reportContent(db);
+    } finally {
+      await db.$disconnect();
+    }
+    return;
+  }
+
   if (mode === 'usernames') {
     const db = new PrismaClient({ datasourceUrl: url });
     try {
