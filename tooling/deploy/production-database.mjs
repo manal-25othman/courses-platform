@@ -486,6 +486,7 @@ async function courseContent(db) {
       u.title                              AS unit,
       u.status::text                       AS unit_status,
       u.counts_toward_completion           AS counts,
+      to_char(u.updated_at, 'YYYY-MM-DD HH24:MI') AS changed,
       (SELECT count(*) FROM vocabulary_items v
          WHERE v.unit_id = u.id AND v.status = 'PUBLISHED')  AS words,
       (SELECT count(*) FROM unit_sections x
@@ -543,7 +544,8 @@ async function reportContent(db) {
     const held = `${row.words} words, ${row.sections} sections, ${row.questions} questions`;
     console.log(
       `    ${String(row.idx).padStart(2)}. ${row.unit}` +
-        `  [${row.unit_status}${row.counts ? '' : ', does not count'}]  ${held}`,
+        `  [${row.unit_status}${row.counts ? '' : ', does not count'}]  ${held}` +
+        `  — last changed ${row.changed} UTC`,
     );
   }
 
