@@ -78,6 +78,11 @@ const GLOBAL_SETTINGS: Array<{ key: string; value: unknown; source: string }> = 
   // Whether grammar waits for vocabulary, and the assessment for both.
   { key: 'learning.sequential_unlock', value: true, source: 'Client, 2026-08-31' },
 
+  // Whether the units open one after another: she reaches Unit 2 by finishing
+  // Unit 1. Absent means on, so this row states the default rather than
+  // creating it.
+  { key: 'learning.unit_sequence', value: true, source: 'Client, 2026-12-21' },
+
   // How many questions one assessment attempt asks. Ten makes the 80% pass
   // mark exactly eight right out of ten, which is a figure a student and a
   // teacher can both read off without arithmetic.

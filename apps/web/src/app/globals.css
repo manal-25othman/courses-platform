@@ -3272,6 +3272,18 @@ body:has(.world) { background: #F2EDFF; }
 .trail-body:active { transform: translateY(1px); }
 
 /*
+  A stop she has not reached. It stays legible -- she can see the unit is
+  there and what opens it -- but it does not invite the press it will not
+  answer, so the hand and the lift both go.
+*/
+.trail-body:disabled {
+  cursor: default;
+  opacity: .62;
+}
+.trail-body:disabled:hover { background: rgb(255 255 255 / .86); }
+.trail-body:disabled:active { transform: none; }
+
+/*
   The stop she is standing on gets the sign-in panel's own paper: translucent,
   blurred, the same radius and the same layered shadow. It is the one piece of
   material carried across from the door, and it is why the two screens read as

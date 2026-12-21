@@ -648,11 +648,20 @@ export interface UnitProgress {
   isComplete: boolean;
 }
 
+/** Whether a unit is open to her yet, and what she finishes to reach it. */
+export interface UnitLock {
+  locked: boolean;
+  afterUnitId: string | null;
+  afterUnitTitle: string | null;
+}
+
 export interface LearnUnitSummary {
   id: string;
   title: string;
   description: string | null;
   orderIndex: number;
+  /** The units open one after another: Unit 2 waits for Unit 1. */
+  lock: UnitLock;
   progress: UnitProgress;
 }
 

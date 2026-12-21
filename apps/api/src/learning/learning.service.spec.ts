@@ -1349,3 +1349,209 @@ describe('LearningService listUnits opens one transaction', () => {
     expect(listed.every((unit) => unit.progress.unitId === unit.id)).toBe(true);
   });
 });
+
+/**
+ * The units open one after another (client, 2026-12-21).
+ *
+ * Each unit here holds one word and nothing else, so what a girl has finished
+ * is decided by the words she has learned rather than by a stubbed flag. The
+ * unit's other parts are empty, which is itself part of what these cover: a
+ * part the teacher has not written is not work a girl can do, so it must not
+ * hold the next unit shut.
+ */
+function trailOver(
+  units: { id: string; title: string; counts?: boolean }[],
+  finished: string[] = [],
+  overrides: Record<string, unknown> = {},
+) {
+  const rows = units.map((unit, i) => ({
+    id: unit.id,
+    title: unit.title,
+    description: null,
+    orderIndex: i,
+    courseId: 'c1',
+    countsTowardCompletion: unit.counts ?? true,
+    status: ContentStatus.PUBLISHED,
+  }));
+
+  /** One word per unit, named after it so a count can tell them apart. */
+  const wordOf = (unitId: string) => `${unitId}-w1`;
+
+  const tx = {
+    unit: {
+      findFirst: async ({
+        where,
+        orderBy,
+      }: {
+        where: { id?: string; orderIndex?: { lt: number }; countsTowardCompletion?: boolean };
+        orderBy?: unknown;
+      }) => {
+        // The unit itself.
+        if (where.id) return rows.find((row) => row.id === where.id) ?? null;
+
+        // The one before it: the same query the service makes, answered the
+        // way the database would — the last counting unit above it.
+        const earlier = rows.filter(
+          (row) =>
+            row.orderIndex < (where.orderIndex?.lt ?? 0) &&
+            (where.countsTowardCompletion ? row.countsTowardCompletion : true),
+        );
+        return orderBy ? (earlier[earlier.length - 1] ?? null) : (earlier[0] ?? null);
+      },
+      findMany: async () => rows,
+      findUnique: async ({ where }: { where: { id: string } }) =>
+        rows.find((row) => row.id === where.id) ?? null,
+    },
+    vocabularyItem: {
+      findMany: async ({ where }: { where: { unitId: string } }) => [
+        {
+          id: wordOf(where.unitId),
+          status: ContentStatus.PUBLISHED,
+          wordEn: 'word',
+          meaningAr: 'كلمة',
+          // `getUnit` looks here for a teacher's recording.
+          media: [],
+        },
+      ],
+      findFirst: async () => null,
+    },
+    vocabularyProgress: {
+      findMany: async () => [],
+      // The words of a finished unit are learned; everything else is not.
+      count: async ({ where }: { where: { itemId: { in: string[] } } }) =>
+        where.itemId.in.filter((id) => finished.some((unitId) => id === wordOf(unitId))).length,
+    },
+    unitSection: { findMany: async () => [], findFirst: async () => null },
+    sectionProgress: { findMany: async () => [], count: async () => 0 },
+    question: { count: async () => 0, findMany: async () => [] },
+    activityAttempt: {
+      findMany: async () => [],
+      findFirst: async () => null,
+      count: async () => 0,
+      create: async ({ data }: { data: Record<string, unknown> }) => ({ id: 'a1', ...data }),
+    },
+  };
+
+  const prisma = {
+    forSchool: async <T>(_school: string, work: (t: typeof tx) => Promise<T>) => work(tx),
+    forStudent: async <T>(_school: string, _user: string, work: (t: typeof tx) => Promise<T>) =>
+      work(tx),
+  } as unknown as PrismaService;
+
+  return new LearningService(prisma, settingsWith(overrides), new QuestionEngineService());
+}
+
+/** Her units, as the trail screen receives them. */
+const TRAIL = [
+  { id: 'u1', title: 'Unit 1' },
+  { id: 'u2', title: 'Unit 2' },
+  { id: 'u3', title: 'Unit 3' },
+];
+
+describe('LearningService unit sequence (client, 2026-12-21)', () => {
+  it('holds Unit 2 shut until Unit 1 is finished', async () => {
+    const service = trailOver(TRAIL);
+
+    const units = await service.listUnits(student);
+
+    expect(units[0].lock.locked).toBe(false);
+    expect(units[1].lock.locked).toBe(true);
+    expect(units[1].lock.afterUnitTitle).toBe('Unit 1');
+    expect(units[2].lock.locked).toBe(true);
+  });
+
+  /**
+   * The lock is the rule, not the screen's reading of it. A girl who types
+   * the address of a unit she has not reached is refused, so its words and
+   * its grammar never leave the database.
+   */
+  it('refuses a unit she has not reached, however she asks for it', async () => {
+    const service = trailOver(TRAIL);
+
+    await expect(service.getUnit(student, 'u2')).rejects.toThrow(/Unit 1/);
+    await expect(service.startActivity(student, 'u2')).rejects.toThrow(/Unit 1/);
+    await expect(service.startActivity(student, 'u2', QuestionPurpose.ASSESSMENT)).rejects.toThrow(
+      /Unit 1/,
+    );
+  });
+
+  it('opens Unit 2 once Unit 1 is finished, and no further', async () => {
+    const service = trailOver(TRAIL, ['u1']);
+
+    const units = await service.listUnits(student);
+
+    expect(units[1].lock.locked).toBe(false);
+    expect(units[2].lock.locked).toBe(true);
+    expect(units[2].lock.afterUnitTitle).toBe('Unit 2');
+    await expect(service.getUnit(student, 'u2')).resolves.toBeTruthy();
+  });
+
+  it('opens Unit 3 once Unit 2 is finished', async () => {
+    const service = trailOver(TRAIL, ['u1', 'u2']);
+
+    const units = await service.listUnits(student);
+
+    expect(units.some((unit) => unit.lock.locked)).toBe(false);
+    await expect(service.getUnit(student, 'u3')).resolves.toBeTruthy();
+  });
+
+  /**
+   * The one that would be easiest to get wrong. A unit whose assessment the
+   * teacher has not written yet can never reach 100%, so gating on the
+   * course's own completion figure would shut the rest of the course for
+   * good. Only parts with something in them count.
+   */
+  it('does not wait for a part the teacher has not written', async () => {
+    // Unit 1 holds one word, which she has learned. Its grammar, activity and
+    // assessment are all empty — and that is the whole unit, as far as she
+    // can act on it.
+    const service = trailOver(TRAIL, ['u1']);
+
+    const units = await service.listUnits(student);
+
+    expect(units[0].progress.isComplete).toBe(false);
+    expect(units[1].lock.locked).toBe(false);
+  });
+
+  /**
+   * Welcome and Grammar Review are revision material (client, 2026-08-31).
+   * They are open throughout, and an unfinished one does not hold the next
+   * themed unit shut.
+   */
+  it('leaves revision material open, and lets the unit after it open too', async () => {
+    const course = [
+      { id: 'u1', title: 'Unit 1' },
+      { id: 'welcome', title: 'Welcome', counts: false },
+      { id: 'u2', title: 'Unit 2' },
+    ];
+
+    const nothingDone = await trailOver(course).listUnits(student);
+
+    // The Welcome unit is open from the start, and Unit 2 waits for Unit 1 —
+    // the unit before it that counts — not for the Welcome unit sitting
+    // between them.
+    expect(nothingDone[1].lock.locked).toBe(false);
+    expect(nothingDone[2].lock.afterUnitTitle).toBe('Unit 1');
+
+    // And an untouched Welcome unit does not hold Unit 2 shut once Unit 1 is
+    // finished.
+    const unitOneDone = await trailOver(course, ['u1']).listUnits(student);
+
+    expect(unitOneDone[2].lock.locked).toBe(false);
+  });
+
+  it('opens the first unit of the course to a girl who has done nothing', async () => {
+    const service = trailOver(TRAIL);
+
+    await expect(service.getUnit(student, 'u1')).resolves.toBeTruthy();
+  });
+
+  it('opens every unit where the school has turned the sequence off', async () => {
+    const service = trailOver(TRAIL, [], { [SETTING_KEYS.LEARNING_UNIT_SEQUENCE]: false });
+
+    const units = await service.listUnits(student);
+
+    expect(units.some((unit) => unit.lock.locked)).toBe(false);
+    await expect(service.getUnit(student, 'u3')).resolves.toBeTruthy();
+  });
+});

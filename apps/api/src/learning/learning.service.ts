@@ -24,6 +24,7 @@ import {
   QuestionSnapshot,
   SectionLock,
   SequentialLocks,
+  UnitLock,
   UnitProgress,
 } from './learning.types';
 import { AudioSource } from './dto/learning.dto';
@@ -177,7 +178,7 @@ export class LearningService {
     this.assertStudent(actor);
     const schoolId = this.schoolOf(actor);
 
-    return this.prisma.forStudent(schoolId, actor.userId, async (tx) => {
+    const { units, rows } = await this.prisma.forStudent(schoolId, actor.userId, async (tx) => {
       const units = await tx.unit.findMany({
         // Her own school's course, named rather than inferred. Row-level
         // security admits a shared master course as well as this school's
@@ -201,8 +202,55 @@ export class LearningService {
         });
       }
 
-      return rows;
+      return { units, rows };
     });
+
+    // The trail opens one stop at a time: a unit that counts waits for the
+    // counting unit before it (client, 2026-12-21). It is worked out here,
+    // after the transaction has closed, from the progress already in hand —
+    // no further query about her progress, and nothing else held open while
+    // the settings are read.
+    const locks: UnitLock[] = [];
+    for (let i = 0; i < units.length; i += 1) {
+      locks.push(await this.lockFromList(units, rows, i));
+    }
+
+    return rows.map((row, i) => ({ ...row, lock: locks[i] }));
+  }
+
+  /**
+   * Whether the unit at this place in her list is still shut.
+   *
+   * The list is in course order and carries the progress beside it, so the
+   * unit before this one is found by walking back through the list rather
+   * than by asking the database again.
+   */
+  private async lockFromList(
+    units: { id: string; title: string; courseId: string; countsTowardCompletion: boolean }[],
+    rows: { progress: UnitProgress }[],
+    i: number,
+  ): Promise<UnitLock> {
+    const unit = units[i];
+    if (!unit.countsTowardCompletion) return this.openUnit();
+
+    let beforeIndex = -1;
+    for (let j = i - 1; j >= 0; j -= 1) {
+      const earlier = units[j];
+      if (earlier.countsTowardCompletion && earlier.courseId === unit.courseId) {
+        beforeIndex = j;
+        break;
+      }
+    }
+    if (beforeIndex === -1) return this.openUnit();
+    if (!(await this.unitSequenceOn(unit.id))) return this.openUnit();
+
+    return this.unitDone(rows[beforeIndex].progress)
+      ? this.openUnit()
+      : {
+          locked: true,
+          afterUnitId: units[beforeIndex].id,
+          afterUnitTitle: units[beforeIndex].title,
+        };
   }
 
   /**
@@ -221,6 +269,16 @@ export class LearningService {
       });
 
       if (!unit) throw new NotFoundException('Unit not found.');
+
+      // A unit she has not reached is refused rather than returned for the
+      // screen to hide: the words, the grammar and the questions never leave
+      // the database.
+      const lock = await this.unitLock(tx, actor, unitId);
+      if (lock.locked) {
+        throw new ForbiddenException(
+          `Finish ${lock.afterUnitTitle} first — the units open one after another.`,
+        );
+      }
 
       const videoHosts = await this.settings.resolve<string[]>(
         SETTING_KEYS.GRAMMAR_VIDEO_HOSTS,
@@ -317,6 +375,117 @@ export class LearningService {
    * Every rule here is a setting: the mark to reach, how many tries, and which
    * try counts (SRS 17, 18, 19). Nothing is decided in this file.
    */
+  /** A unit nothing is holding shut. */
+  private openUnit(): UnitLock {
+    return { locked: false, afterUnitId: null, afterUnitTitle: null };
+  }
+
+  /**
+   * Whether the units of this course open one after another.
+   *
+   * Absent means on, which is how the section sequence reads its own setting:
+   * a school that has never touched this gets the sequence the client asked
+   * for, and turning it off is a deliberate act.
+   */
+  private async unitSequenceOn(unitId: string) {
+    const enabled = await this.settings.resolve<boolean>(
+      SETTING_KEYS.LEARNING_UNIT_SEQUENCE,
+      this.scopes(unitId),
+    );
+    return enabled !== false;
+  }
+
+  /**
+   * The unit she has to finish before this one, or nothing.
+   *
+   * Only published units that count towards the course take part. Welcome and
+   * Grammar Review are revision material (client, 2026-08-31): they are open
+   * throughout, and neither of them holds the next unit shut. A unit the
+   * teacher has not published is not a step she can take, so it is not one
+   * the sequence can ask her to take either.
+   */
+  private async unitBefore(tx: TenantClient, unitId: string) {
+    const unit = await tx.unit.findFirst({
+      where: { id: unitId, status: ContentStatus.PUBLISHED },
+      select: { courseId: true, orderIndex: true, countsTowardCompletion: true },
+    });
+
+    if (!unit || !unit.countsTowardCompletion) return null;
+
+    return tx.unit.findFirst({
+      where: {
+        courseId: unit.courseId,
+        status: ContentStatus.PUBLISHED,
+        countsTowardCompletion: true,
+        orderIndex: { lt: unit.orderIndex },
+      },
+      orderBy: { orderIndex: 'desc' },
+      select: { id: true, title: true },
+    });
+  }
+
+  /**
+   * Whether a unit counts as finished for the sequence.
+   *
+   * Every part that has something in it is done. A part the teacher has not
+   * filled in is not work a girl can do, and holding the next unit shut on it
+   * would be a dead end rather than a sequence — the same rule the sections
+   * inside a unit already follow. This is why the sequence does not simply
+   * read `isComplete`, which answers a different question: how much of the
+   * unit, empty parts included, the course counts as done.
+   */
+  private unitDone(progress: UnitProgress) {
+    return [
+      progress.vocabulary,
+      progress.grammar,
+      progress.activity,
+      progress.assessment,
+    ].every((part) => part.empty || part.percent === 100);
+  }
+
+  /**
+   * Whether a unit is open to her yet.
+   *
+   * Nothing new is recorded for this, and only the unit immediately before
+   * this one is asked about: a girl who finished Unit 2 before the sequence
+   * was turned on keeps Unit 3.
+   */
+  private async unitLock(
+    tx: TenantClient,
+    actor: CurrentUser,
+    unitId: string,
+  ): Promise<UnitLock> {
+    if (!(await this.unitSequenceOn(unitId))) return this.openUnit();
+
+    const before = await this.unitBefore(tx, unitId);
+    if (!before) return this.openUnit();
+
+    const progress = await this.progressWithin(tx, actor, before.id);
+    return this.unitDone(progress)
+      ? this.openUnit()
+      : { locked: true, afterUnitId: before.id, afterUnitTitle: before.title };
+  }
+
+  /**
+   * Refuses a unit she has not reached yet.
+   *
+   * The screen holds a locked unit shut, so this is the same rule asked of the
+   * API directly: a unit she cannot open is a unit whose games, activity and
+   * assessment she cannot start either.
+   */
+  private async assertUnitOpen(actor: CurrentUser, unitId: string) {
+    const schoolId = this.schoolOf(actor);
+    const lock = await this.prisma.forStudent(schoolId, actor.userId, (tx) =>
+      this.unitLock(tx, actor, unitId),
+    );
+
+    if (lock.locked) {
+      throw new ForbiddenException(
+        `Finish ${lock.afterUnitTitle} first — the units open one after another.`,
+      );
+    }
+  }
+
   /**
    * How much of the work that comes before a section she has actually done.
    *
@@ -766,6 +935,10 @@ export class LearningService {
     this.assertStudent(actor);
     const schoolId = this.schoolOf(actor);
     const isAssessment = purpose === QuestionPurpose.ASSESSMENT;
+
+    // The screen holds a unit she has not reached shut; this is the same rule
+    // asked of the API directly.
+    await this.assertUnitOpen(actor, unitId);
 
     const [shuffleQuestions, shuffleOptions, maxAttempts] = await Promise.all([
       this.settings.resolve<boolean>(

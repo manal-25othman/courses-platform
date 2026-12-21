@@ -33,6 +33,14 @@ export const SETTING_KEYS = {
   GRAMMAR_VIDEO_HOSTS: 'grammar.video_allowed_hosts',
   /** Whether grammar and the assessment unlock in order (SRS 21, 22). */
   LEARNING_SEQUENTIAL_UNLOCK: 'learning.sequential_unlock',
+  /**
+   * Whether the units of a course open one after another (client, 2026-12-21).
+   *
+   * Absent means on, as the section sequence reads its own setting: a school
+   * that has never touched this gets the sequence the client asked for, and
+   * turning it off is a deliberate act.
+   */
+  LEARNING_UNIT_SEQUENCE: 'learning.unit_sequence',
   /** How many questions one assessment attempt asks. */
   ASSESSMENT_QUESTION_COUNT: 'assessment.question_count',
   /**

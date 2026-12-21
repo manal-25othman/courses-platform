@@ -373,7 +373,10 @@ export default function StudentHomePage() {
           <ol className="trail" data-testid="unit-grid">
             {core.map((unit, i) => {
               const p = unit.progress;
-              const open = unit.id === currentId;
+              const locked = unit.lock.locked;
+              // A locked unit is never the stop she is standing on, however
+              // far down the trail it sits.
+              const open = unit.id === currentId && !locked;
               const state = p.isComplete ? 'done' : open ? 'current' : 'todo';
               const steps = stepsOf(unit);
               const theme = themeFor(unit.title, true, i);
@@ -385,6 +388,7 @@ export default function StudentHomePage() {
                   data-state={state}
                   data-open={open}
                   key={unit.id}
+                  data-locked={locked || undefined}
                   style={themeVars(theme)}
                 >
                   {/* The marker on the trail: the place's own mark, a tick
@@ -396,6 +400,8 @@ export default function StudentHomePage() {
                   <button
                     className="trail-body"
                     data-testid="unit-card"
+                    disabled={locked}
+                    aria-disabled={locked || undefined}
                     onClick={() => router.push(`/learn/${unit.id}`)}
                   >
                     <span className="trail-head">
@@ -405,6 +411,11 @@ export default function StudentHomePage() {
                           <span className="trail-word" data-tone="done">
                             <Icon name="star" size={11} />
                             Unit complete!
+                          </span>
+                        ) : locked ? (
+                          <span className="trail-word" data-tone="soon">
+                            <Icon name="lock" size={11} />
+                            Finish {unit.lock.afterUnitTitle} first
                           </span>
                         ) : open ? (
                           <span className="trail-word" data-tone="here">

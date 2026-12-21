@@ -88,6 +88,21 @@ export interface SequentialLocks {
   grammarDone: boolean;
 }
 
+/**
+ * Whether a unit is open to her yet, and what she has to finish to reach it.
+ *
+ * The units of a course open one after another: she reaches Unit 2 by
+ * finishing Unit 1 (client, 2026-12-21). Only units that count towards the
+ * course take part, so revision material neither waits nor makes anything
+ * wait.
+ */
+export interface UnitLock {
+  locked: boolean;
+  /** The unit she has to finish first, named so the screen can say which. */
+  afterUnitId: string | null;
+  afterUnitTitle: string | null;
+}
+
 /** Whether a section is open to her yet, and if not, why not. */
 export interface SectionLock {
   locked: boolean;
