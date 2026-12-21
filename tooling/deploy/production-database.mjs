@@ -555,7 +555,29 @@ async function reportContent(db) {
   console.log('a DRAFT unit is one the teacher has not published, and a unit in the shared');
   console.log('master library is read by no student until the school has its own copy.\n');
 
-  console.log('Girls per grade (counts only):');
+  // The rules that decide what "finished" means. A unit with nothing in it
+  // reads as finished where the first of these is true, which is how an empty
+  // course can greet a girl with "you finished every unit".
+  console.log('The settings that decide completion:');
+  const rules = await db.$queryRawUnsafe(`
+    SELECT key, scope::text AS scope, value::text AS value
+    FROM settings
+    WHERE key IN (
+      'progress.empty_component_counts_as_complete',
+      'progress.weights',
+      'learning.sequential_unlock',
+      'learning.unit_sequence'
+    )
+    ORDER BY key, scope
+  `);
+  if (rules.length === 0) {
+    console.log('  none stored — every one of them is at its built-in default.');
+  }
+  for (const row of rules) {
+    console.log(`  ${row.key} [${row.scope}] = ${row.value}`);
+  }
+
+  console.log('\nGirls per grade (counts only):');
   for (const row of await gradeSpread(db)) {
     console.log(`  ${row.school} — ${row.grade}: ${row.students}`);
   }
