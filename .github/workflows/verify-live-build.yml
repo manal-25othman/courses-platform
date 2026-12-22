@@ -1,0 +1,58 @@
+# Asks the live site which build it is serving.
+#
+# A push is not a deploy: the host builds in its own time, and until the new
+# build answers, every check of "is it fixed?" is a check of the old code.
+# Both halves of the platform carry the commit they were built from — the API
+# in its health answer, the website in a <meta name="build"> tag — and this
+# compares them with the commit you name.
+#
+# Unauthenticated throughout: no secret, no environment, nobody's account. It
+# runs here rather than in an assistant's sandbox because that sandbox's
+# egress policy refuses the site outright.
+name: Verify the live build
+
+on:
+  workflow_dispatch:
+    inputs:
+      site_url:
+        description: 'The website the girls open.'
+        required: true
+        default: 'https://smart-shift.online'
+        type: string
+      api_url:
+        description: 'Service root, without /api/v1.'
+        required: true
+        default: 'https://smart-shift-api.onrender.com'
+        type: string
+      expected_build:
+        description: 'The commit that should be live. Leave empty to just report what is.'
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: verify-live-build
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # No install step: the script uses nothing but Node's own fetch.
+      - name: Ask the site which build it is serving
+        env:
+          # Through the environment, so an input is data and never becomes
+          # shell.
+          SITE_URL: ${{ inputs.site_url }}
+          API_BASE_URL: ${{ inputs.api_url }}
+          # Empty means "report what is live"; otherwise the commit this
+          # workflow was started on is the one to look for.
+          EXPECTED_BUILD: ${{ inputs.expected_build || github.sha }}
+        run: node tooling/deploy/verify-live-build.mjs

@@ -17,6 +17,15 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" dir="ltr">
+      <head>
+        {/*
+          The build this page was made from, for a check run after a deploy:
+          the only way, from outside, to tell a repair that is live from one
+          still waiting on the host. It names a commit of a private
+          repository and nothing else.
+        */}
+        <meta name="build" content={process.env.NEXT_PUBLIC_BUILD_SHA ?? 'unknown'} />
+      </head>
       <body>
         {children}
         {/*

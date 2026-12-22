@@ -92,6 +92,14 @@ const nextConfig: NextConfig = {
   // future mobile app. It holds no business logic of its own (SRS 43).
   env: {
     NEXT_PUBLIC_API_URL: process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001/api/v1',
+    // Which commit this build came from, so a check from outside can tell a
+    // deployed repair from one still waiting on the host. Vercel sets the
+    // first; a build anywhere else says so rather than guessing.
+    NEXT_PUBLIC_BUILD_SHA: (
+      process.env.VERCEL_GIT_COMMIT_SHA ??
+      process.env.BUILD_SHA ??
+      'unknown'
+    ).slice(0, 7),
   },
   // Puts the API behind the website's own address, when the two are hosted
   // apart and have no domain in common.
