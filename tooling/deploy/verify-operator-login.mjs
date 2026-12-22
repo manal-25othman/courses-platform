@@ -150,6 +150,19 @@ async function main() {
     set.every((c) => !/Domain=/i.test(c)),
     'no Domain attribute: they belong to the address the browser is on',
   );
+  // A cookie with no lifetime is a session cookie: the browser drops it when
+  // it closes, and a tablet drops it when the system reclaims the tab, which
+  // asks a teacher to sign in again all day while the server still holds her
+  // session. The lifetime is the only thing that says otherwise, and it is
+  // visible from out here.
+  const lifetimes = set.map((c) => /Max-Age=(\d+)/i.exec(c)?.[1]).filter(Boolean);
+  record(
+    'They survive the browser closing, rather than dying with the tab',
+    lifetimes.length === set.length && lifetimes.every((seconds) => Number(seconds) >= 86_400),
+    lifetimes.length === 0
+      ? 'no Max-Age on either cookie: both die when the browser closes'
+      : `kept for ${lifetimes.map((s) => `${Math.round(Number(s) / 86_400)}d`).join(', ')}`,
+  );
 
   const me = await call('/auth/me', { headers: { Cookie: cookies.header() } });
   const who = me.status === 200 ? JSON.parse(me.text) : {};

@@ -47,7 +47,27 @@ export class AuthController {
    */
   private setCookies(response: Response, pair: TokenPair): void {
     const secure = this.config.get<string>('NODE_ENV') === 'production';
-    const base = { httpOnly: true, secure, sameSite: 'lax' as const, path: '/' };
+    /*
+      The lifetime matters as much as the flags.
+
+      Written without one, these are session cookies: the browser keeps them
+      only until it closes, and a tablet drops them as soon as the system
+      reclaims the tab. The server would still honour the session for weeks,
+      but the browser has nothing left to present, so the teacher is asked to
+      sign in again — repeatedly, through a day of opening and closing the
+      site, which is what she reported.
+
+      Both carry the refresh token's own life. The access token inside still
+      expires in minutes and is renewed on its own clock; what this changes is
+      only how long the browser is willing to hold the envelope.
+    */
+    const base = {
+      httpOnly: true,
+      secure,
+      sameSite: 'lax' as const,
+      path: '/',
+      maxAge: this.tokens.cookieLifeMs,
+    };
 
     response.cookie(ACCESS_COOKIE, pair.accessToken, base);
     response.cookie(REFRESH_COOKIE, pair.refreshToken, base);
