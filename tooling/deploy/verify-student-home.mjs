@@ -18,7 +18,10 @@
  * happens on it.
  */
 import 'reflect-metadata';
-import { PrismaClient } from '@prisma/client';
+// Not a bare '@prisma/client': Node resolves an ESM import from this file's
+// directory upwards, and the client lives in apps/api/node_modules. The shim
+// resolves it against the API's own manifest, which is what this means.
+import { PrismaClient } from '../prisma-client.mjs';
 
 const DIRECT = process.env.DIRECT_URL;
 
