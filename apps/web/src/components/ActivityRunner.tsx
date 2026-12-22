@@ -212,6 +212,17 @@ export function ActivityRunner({
           </p>
         )}
 
+        {/*
+          Said plainly when her teacher has opened the test: the extra tries
+          are her doing and they do not last, rather than the rule having
+          quietly gone away.
+        */}
+        {isAssessment && assessment?.attemptsOpenUntil && (
+          <p className="muted" style={{ margin: 0 }}>
+            Your teacher has opened this test, so you may try again for now.
+          </p>
+        )}
+
         {isAssessment && assessment && <AssessmentStanding assessment={assessment} />}
 
         {error && (

@@ -13,6 +13,7 @@ import {
 } from '@prisma/client';
 import { PrismaService, TenantClient } from '../prisma/prisma.service';
 import { assessmentPool } from '../questions/assessment-pool';
+import { attemptLimit } from './attempt-limit';
 import { SettingsService } from '../settings/settings.service';
 import { SETTING_KEYS } from '../settings/settings.types';
 import { QuestionEngineService, StoredQuestion } from '../questions/question-engine.service';
@@ -604,14 +605,22 @@ export class LearningService {
     known?: SequentialLocks,
   ): Promise<AssessmentState> {
     const locks = known ?? (await this.sequentialLocks(tx, studentId, unitId));
-    const [passMark, maxAttempts, resultPolicy] = await Promise.all([
+    const [passMark, savedAttempts, openUntil, resultPolicy] = await Promise.all([
       this.settings.resolve<number>(SETTING_KEYS.ASSESSMENT_PASSING_SCORE, this.scopes(unitId)),
       this.settings.resolve<number | null>(
         SETTING_KEYS.ASSESSMENT_MAX_ATTEMPTS,
         this.scopes(unitId),
       ),
+      this.settings.resolve<string | null>(
+        SETTING_KEYS.ASSESSMENT_ATTEMPTS_OPEN_UNTIL,
+        this.scopes(unitId),
+      ),
       this.settings.resolve<string>(SETTING_KEYS.ASSESSMENT_RESULT_POLICY, this.scopes(unitId)),
     ]);
+
+    // The limit and the opening are one question, asked in one place.
+    const allowed = attemptLimit(savedAttempts, openUntil);
+    const maxAttempts = allowed.limit;
 
     const passMarkPercent = passMark ?? 100;
 
@@ -681,6 +690,10 @@ export class LearningService {
       questionCount,
       passMarkPercent,
       maxAttempts: typeof maxAttempts === 'number' ? maxAttempts : null,
+      // Her teacher's standing rule, and when the opening that suspends it
+      // ends, so a screen can say which of the two she is living under.
+      savedMaxAttempts: allowed.saved,
+      attemptsOpenUntil: allowed.openUntil ? allowed.openUntil.toISOString() : null,
       attemptsUsed,
       attemptsLeft,
       bestScorePercent,
@@ -964,7 +977,7 @@ export class LearningService {
     // asked of the API directly.
     await this.assertUnitOpen(actor, unitId);
 
-    const [shuffleQuestions, shuffleOptions, maxAttempts] = await Promise.all([
+    const [shuffleQuestions, shuffleOptions, savedAttempts, openUntil] = await Promise.all([
       this.settings.resolve<boolean>(
         SETTING_KEYS.RANDOMIZATION_SHUFFLE_QUESTIONS,
         this.scopes(unitId),
@@ -977,7 +990,18 @@ export class LearningService {
         isAssessment ? SETTING_KEYS.ASSESSMENT_MAX_ATTEMPTS : SETTING_KEYS.ACTIVITY_MAX_ATTEMPTS,
         this.scopes(unitId),
       ),
+      isAssessment
+        ? this.settings.resolve<string | null>(
+            SETTING_KEYS.ASSESSMENT_ATTEMPTS_OPEN_UNTIL,
+            this.scopes(unitId),
+          )
+        : null,
     ]);
+
+    // Through the same rule the state screen used, so a girl is never told
+    // she has a try and then refused it at the door. An opening is for the
+    // test only: a practice activity has its own limit and no opening.
+    const maxAttempts = attemptLimit(savedAttempts, openUntil).limit;
 
     return this.prisma.forStudent(schoolId, actor.userId, async (tx) => {
       const unit = await tx.unit.findFirst({

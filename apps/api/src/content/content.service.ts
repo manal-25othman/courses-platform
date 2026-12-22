@@ -5,9 +5,10 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { ContentStatus, QuestionPurpose, SettingScope, UserRole } from '@prisma/client';
+import { ContentStatus, Prisma, QuestionPurpose, SettingScope, UserRole } from '@prisma/client';
 import { SettingsService } from '../settings/settings.service';
 import { SETTING_KEYS } from '../settings/settings.types';
+import { attemptLimit } from '../learning/attempt-limit';
 import { readVideoUrl, UnsupportedVideoError } from './video';
 import { PrismaService, TenantClient } from '../prisma/prisma.service';
 import { AuditService, AUDIT_ACTIONS } from '../audit/audit.service';
@@ -375,14 +376,91 @@ export class ContentService {
     });
 
     const scopes = this.unitScopes(unitId);
-    const [passingScore, maxAttempts, questionCount, resultPolicy] = await Promise.all([
-      this.settings.resolve<number>(SETTING_KEYS.ASSESSMENT_PASSING_SCORE, scopes),
-      this.settings.resolve<number | null>(SETTING_KEYS.ASSESSMENT_MAX_ATTEMPTS, scopes),
-      this.settings.resolve<number | null>(SETTING_KEYS.ASSESSMENT_QUESTION_COUNT, scopes),
-      this.settings.resolve<string>(SETTING_KEYS.ASSESSMENT_RESULT_POLICY, scopes),
-    ]);
+    const [passingScore, savedAttempts, openUntil, questionCount, resultPolicy] =
+      await Promise.all([
+        this.settings.resolve<number>(SETTING_KEYS.ASSESSMENT_PASSING_SCORE, scopes),
+        this.settings.resolve<number | null>(SETTING_KEYS.ASSESSMENT_MAX_ATTEMPTS, scopes),
+        this.settings.resolve<string | null>(
+          SETTING_KEYS.ASSESSMENT_ATTEMPTS_OPEN_UNTIL,
+          scopes,
+        ),
+        this.settings.resolve<number | null>(SETTING_KEYS.ASSESSMENT_QUESTION_COUNT, scopes),
+        this.settings.resolve<string>(SETTING_KEYS.ASSESSMENT_RESULT_POLICY, scopes),
+      ]);
 
-    return { passingScore, maxAttempts, questionCount, resultPolicy };
+    const allowed = attemptLimit(savedAttempts, openUntil);
+
+    return {
+      passingScore,
+      // What a girl meets right now, which is what the teacher is really
+      // asking when she looks at this screen...
+      maxAttempts: allowed.limit,
+      // ...and her own rule underneath it, so an opening never looks like
+      // the setting having been lost.
+      savedMaxAttempts: allowed.saved,
+      attemptsOpenUntil: allowed.openUntil ? allowed.openUntil.toISOString() : null,
+      questionCount,
+      resultPolicy,
+    };
+  }
+
+  /**
+   * Sets how many tries this unit's test allows, and opens it for a while.
+   *
+   * Both are the teacher's to decide (teacher, 2026-12-22). The limit is her
+   * standing rule; the opening suspends it until a moment she picks and then
+   * gives it back on its own, which is what makes it safe to use in the
+   * middle of a lesson — there is nothing left to remember afterwards.
+   *
+   * Written against this unit alone, so one test can be opened without
+   * touching any other, and recorded in the audit log: a girl having tries
+   * she should not have is exactly the kind of thing somebody will later
+   * need to account for.
+   */
+  async setAssessmentRules(
+    actor: CurrentUser,
+    unitId: string,
+    change: { maxAttempts?: number | null; attemptsOpenUntil?: string | null },
+  ) {
+    const schoolId = this.schoolOf(actor);
+
+    // Hers before anything is written, exactly as reading them requires.
+    await this.prisma.forSchool(schoolId, async (tx) => {
+      const unit = await tx.unit.findFirst({
+        where: { id: unitId, course: { ownerSchoolId: schoolId } },
+        select: { id: true },
+      });
+      if (!unit) throw new NotFoundException('Unit not found.');
+    });
+
+    if (change.maxAttempts !== undefined) {
+      await this.settings.set(
+        SETTING_KEYS.ASSESSMENT_MAX_ATTEMPTS,
+        change.maxAttempts as Prisma.InputJsonValue,
+        SettingScope.UNIT,
+        unitId,
+        actor.userId,
+      );
+    }
+
+    if (change.attemptsOpenUntil !== undefined) {
+      await this.settings.set(
+        SETTING_KEYS.ASSESSMENT_ATTEMPTS_OPEN_UNTIL,
+        change.attemptsOpenUntil as Prisma.InputJsonValue,
+        SettingScope.UNIT,
+        unitId,
+        actor.userId,
+      );
+    }
+
+    await this.audit.record({
+      action: AUDIT_ACTIONS.UNIT_ASSESSMENT_RULES_CHANGED,
+      schoolId,
+      actorUserId: actor.userId,
+      metadata: { unitId, ...change },
+    });
+
+    return this.assessmentRules(actor, unitId);
   }
 
   async getUnit(actor: CurrentUser, unitId: string) {

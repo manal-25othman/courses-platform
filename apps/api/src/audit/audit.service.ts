@@ -46,6 +46,8 @@ export const AUDIT_ACTIONS = {
 
   CONTENT_CREATED: 'content.created',
   CONTENT_UPDATED: 'content.updated',
+  /** A teacher changed what a unit's test allows (teacher, 2026-12-22). */
+  UNIT_ASSESSMENT_RULES_CHANGED: 'content.unit_assessment_rules_changed',
   CONTENT_DELETED: 'content.deleted',
   CONTENT_PUBLISHED: 'content.published',
   CONTENT_UNPUBLISHED: 'content.unpublished',

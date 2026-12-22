@@ -53,8 +53,19 @@ export interface AssessmentState {
   questionCount: number;
   /** The mark she has to reach, from the settings store. */
   passMarkPercent: number;
-  /** How many tries she is allowed, or null for no limit. */
+  /** How many tries she is allowed right now, or null for no limit. */
   maxAttempts: number | null;
+  /**
+   * The teacher's standing rule, which an opening suspends without changing.
+   */
+  savedMaxAttempts: number | null;
+  /**
+   * When the teacher's temporary opening ends, or null when none is running.
+   *
+   * While it runs there is no limit, and when it passes her own returns with
+   * nobody having to do anything (teacher, 2026-12-22).
+   */
+  attemptsOpenUntil: string | null;
   attemptsUsed: number;
   attemptsLeft: number | null;
   /** The counting result, by the configured policy. Null before her first try. */

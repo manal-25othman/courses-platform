@@ -24,6 +24,7 @@ import {
   CreateUnitDto,
   CreateVocabularyDto,
   SetStatusDto,
+  UpdateAssessmentRulesDto,
   UpdateSectionDto,
   UpdateUnitDto,
   UpdateVocabularyDto,
@@ -80,6 +81,23 @@ export class ContentController {
   @Get('units/:id/assessment-rules')
   async assessmentRules(@CurrentUser() actor: Actor, @Param('id', ParseUUIDPipe) id: string) {
     return this.content.assessmentRules(actor, id);
+  }
+
+  /**
+   * How many tries this unit's test allows, and opening it for a while.
+   *
+   * The teacher's own to set (teacher, 2026-12-22): a standing limit, and an
+   * opening that suspends it until a moment she picks and then gives it back
+   * without her having to remember.
+   */
+  @Roles(...TEACHER)
+  @Patch('units/:id/assessment-rules')
+  async setAssessmentRules(
+    @CurrentUser() actor: Actor,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: UpdateAssessmentRulesDto,
+  ) {
+    return this.content.setAssessmentRules(actor, id, body);
   }
 
   /**

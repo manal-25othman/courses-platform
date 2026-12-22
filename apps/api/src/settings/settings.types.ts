@@ -44,6 +44,15 @@ export const SETTING_KEYS = {
   /** How many questions one assessment attempt asks. */
   ASSESSMENT_QUESTION_COUNT: 'assessment.question_count',
   /**
+   * A moment until which the attempt limit does not apply (teacher, 2026-12-22).
+   *
+   * Set while a class is sitting the test together, or after a girl lost her
+   * connection halfway through. It ends by itself, because the lesson it was
+   * opened for is exactly when nobody has attention to spare for putting a
+   * limit back.
+   */
+  ASSESSMENT_ATTEMPTS_OPEN_UNTIL: 'assessment.attempts_open_until',
+  /**
    * Which stored question kinds Grammar Adventure may build obstacles from.
    * A setting, because whether a kind carries grammar is a curriculum's
    * business rather than a rule in code.

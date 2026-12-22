@@ -302,7 +302,13 @@ export default function UnitPage() {
 
         {tab === 'assessment' && (
           <>
-            <TestRules rules={rules} failed={rulesFailed} contents={contents} />
+            <TestRules
+              rules={rules}
+              failed={rulesFailed}
+              contents={contents}
+              unitId={unitId}
+              onChanged={setRules}
+            />
             <StudentPreview
               unitId={unit.id}
               purpose="ASSESSMENT"
@@ -327,19 +333,29 @@ export default function UnitPage() {
 /**
  * The rules this unit's test will run under.
  *
- * Read-only, and said plainly, because a teacher writing test questions is
- * entitled to know the mark her students have to reach and how many tries they
- * get. These are settings resolved for this unit; changing one is not
- * something this screen does.
+ * Said plainly, because a teacher writing test questions is entitled to know
+ * the mark her students have to reach and how many tries they get. Two of
+ * them are hers to change here (teacher, 2026-12-22): how many tries this
+ * test allows, and opening it for a while.
+ *
+ * The opening exists because a limit is no use if it cannot be lifted — a
+ * class sitting the test together, a girl whose tablet died halfway through —
+ * and because the moment she needs to lift it is the moment she has least
+ * attention to spare for putting it back. So it ends by itself at a time she
+ * picks, and her own rule stays visible underneath while it runs.
  */
 function TestRules({
   rules,
   failed,
   contents,
+  unitId,
+  onChanged,
 }: {
   rules: AssessmentRules | null;
   failed: boolean;
   contents: UnitContents | null;
+  unitId: string;
+  onChanged: (rules: AssessmentRules) => void;
 }) {
   if (failed) {
     return (
@@ -370,7 +386,12 @@ function TestRules({
           </div>
           <div>
             <dt>Tries allowed</dt>
-            <dd>{rules.maxAttempts === null ? 'No limit' : rules.maxAttempts}</dd>
+            <dd>
+              {rules.maxAttempts === null ? 'No limit' : rules.maxAttempts}
+              {rules.attemptsOpenUntil && (
+                <span className="muted"> — open until {whenShort(rules.attemptsOpenUntil)}</span>
+              )}
+            </dd>
           </div>
           <div>
             <dt>Questions asked</dt>
@@ -404,8 +425,150 @@ function TestRules({
             )}
           </p>
         )}
+
+        <AttemptsEditor rules={rules} unitId={unitId} onChanged={onChanged} />
       </div>
     </section>
+  );
+}
+
+/** A stored moment, in the words a person would use for it. */
+function whenShort(iso: string): string {
+  const when = new Date(iso);
+  if (Number.isNaN(when.getTime())) return iso;
+  const today = new Date().toDateString() === when.toDateString();
+  const time = when.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return today ? `${time} today` : `${when.toLocaleDateString()} ${time}`;
+}
+
+/** The value a datetime-local input wants, in the browser's own time zone. */
+function forInput(when: Date): string {
+  const local = new Date(when.getTime() - when.getTimezoneOffset() * 60_000);
+  return local.toISOString().slice(0, 16);
+}
+
+/**
+ * How many tries, and opening the test for a while.
+ *
+ * Both write to this unit alone, so opening one test never touches another.
+ * The opening is stated as a moment rather than a length of time, because
+ * "until the end of the lesson" is a time a teacher knows and "for forty
+ * minutes" is arithmetic she would have to do while teaching.
+ */
+function AttemptsEditor({
+  rules,
+  unitId,
+  onChanged,
+}: {
+  rules: AssessmentRules;
+  unitId: string;
+  onChanged: (rules: AssessmentRules) => void;
+}) {
+  const [limit, setLimit] = useState<string>(
+    rules.savedMaxAttempts === null ? '' : String(rules.savedMaxAttempts),
+  );
+  const [until, setUntil] = useState<string>(
+    rules.attemptsOpenUntil ? forInput(new Date(rules.attemptsOpenUntil)) : '',
+  );
+  const [saving, setSaving] = useState(false);
+  const [said, setSaid] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+
+  async function save(change: Record<string, unknown>, done: string) {
+    setSaving(true);
+    setFailed(null);
+    setSaid(null);
+    try {
+      const saved = await api.patch<AssessmentRules>(
+        `/content/units/${unitId}/assessment-rules`,
+        change,
+      );
+      onChanged(saved);
+      setLimit(saved.savedMaxAttempts === null ? '' : String(saved.savedMaxAttempts));
+      setUntil(saved.attemptsOpenUntil ? forInput(new Date(saved.attemptsOpenUntil)) : '');
+      setSaid(done);
+    } catch (caught) {
+      setFailed(caught instanceof Error ? caught.message : 'That could not be saved.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="stack">
+      <h3 className="panel-title">Tries at this test</h3>
+
+      <div className="field-row">
+        <label htmlFor="tries">How many tries</label>
+        <input
+          id="tries"
+          type="number"
+          min={1}
+          max={20}
+          value={limit}
+          placeholder="No limit"
+          onChange={(event) => setLimit(event.target.value)}
+        />
+        <button
+          type="button"
+          className="secondary"
+          disabled={saving}
+          onClick={() =>
+            save(
+              { maxAttempts: limit.trim() === '' ? null : Number(limit) },
+              limit.trim() === '' ? 'This test now has no limit.' : `Saved: ${limit} tries.`,
+            )
+          }
+        >
+          Save
+        </button>
+      </div>
+      <p className="note-line muted">Leave it empty for no limit at all.</p>
+
+      <div className="field-row">
+        <label htmlFor="open-until">Open it until</label>
+        <input
+          id="open-until"
+          type="datetime-local"
+          value={until}
+          onChange={(event) => setUntil(event.target.value)}
+        />
+        <button
+          type="button"
+          className="secondary"
+          disabled={saving || until === ''}
+          onClick={() =>
+            save(
+              { attemptsOpenUntil: new Date(until).toISOString() },
+              `Open until ${whenShort(new Date(until).toISOString())}. Your limit comes back then.`,
+            )
+          }
+        >
+          Open
+        </button>
+        {rules.attemptsOpenUntil && (
+          <button
+            type="button"
+            className="secondary"
+            disabled={saving}
+            onClick={() => save({ attemptsOpenUntil: null }, 'Closed. Your limit is back.')}
+          >
+            Close now
+          </button>
+        )}
+      </div>
+      <p className="note-line muted">
+        While it is open there is no limit on tries. At the time you choose, the number above
+        comes back on its own — there is nothing to remember afterwards.
+      </p>
+
+      {said && <p className="note-line">{said}</p>}
+      {failed && (
+        <p className="alert error" role="alert">
+          {failed}
+        </p>
+      )}
+    </div>
   );
 }
 

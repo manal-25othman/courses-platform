@@ -2054,6 +2054,16 @@ code.temp { font-family: ui-monospace, monospace; background: var(--ground-2); p
   font-size: var(--fs-title); font-weight: 600; color: var(--ink); line-height: 1;
 }
 
+/* A rule the teacher sets: its name, the value, and the button that saves it,
+   on one line where there is room and stacked where there is not — a phone
+   must not make her scroll sideways to reach Save. */
+.field-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3);
+}
+.field-row label { font-size: var(--fs-small); color: var(--ink-3); font-weight: 600; min-width: 7rem; }
+.field-row input { flex: 1 1 8rem; min-width: 0; max-width: 16rem; }
+.field-row button { flex: 0 0 auto; }
+
 /* The student's view. Deliberately plain: it is a quotation of the real
    screen, not a second design of it. */
 .preview-list { margin: 0; padding-inline-start: 1.4rem; display: grid; gap: var(--s4); }

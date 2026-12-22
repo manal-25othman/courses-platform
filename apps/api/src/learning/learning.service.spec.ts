@@ -71,6 +71,8 @@ interface Tables {
   assessmentQuestions?: number;
   assessmentAttempts?: { scorePercent: number | null; passed: boolean | null }[];
   countsTowardCompletion?: boolean;
+  /** How many question rows an attempt may draw, for tests that start one. */
+  drawn?: number;
 }
 
 /** An in-memory stand-in, so these run without a database. */
@@ -133,7 +135,18 @@ function serviceOver(tables: Tables, overrides: Record<string, unknown> = {}) {
         where.purpose === QuestionPurpose.ASSESSMENT
           ? (tables.assessmentQuestions ?? 0)
           : (tables.questions ?? 0),
-      findMany: async () => [],
+      // Rows, for the tests that start an attempt rather than only read what
+      // the screen would say about one.
+      findMany: async () =>
+        Array.from({ length: tables.drawn ?? 0 }, (_, i) => ({
+          id: `q${i + 1}`,
+          typeKey: 'true_false',
+          prompt: `Question ${i + 1}`,
+          payload: {},
+          answerKey: { correct: true },
+          points: 1,
+          media: [],
+        })),
     },
     activityAttempt: {
       findMany: async ({ where }: { where: { purpose?: QuestionPurpose } }) =>
@@ -1603,5 +1616,147 @@ describe('LearningService unit sequence (client, 2026-12-21)', () => {
 
     expect(units.some((unit) => unit.lock.locked)).toBe(false);
     await expect(service.getUnit(student, 'u3')).resolves.toBeTruthy();
+  });
+});
+
+/**
+ * The teacher's own hand on the attempt limit (teacher, 2026-12-22).
+ *
+ * Two tries is the rule, and a rule is no use if it cannot be lifted: a class
+ * sitting the test together, a girl whose tablet died halfway through. She
+ * can set the number, and she can open the test until a moment she chooses —
+ * after which her own limit is back with nobody having to remember it, which
+ * is the point, because the lesson she opened it for is exactly when she has
+ * no attention to spare.
+ */
+describe('LearningService when the teacher opens the test for a while', () => {
+  const spent = {
+    assessmentQuestions: 4,
+    assessmentAttempts: [
+      { scorePercent: 40, passed: false },
+      { scorePercent: 60, passed: false },
+    ],
+  };
+
+  const inAnHour = () => new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const anHourAgo = () => new Date(Date.now() - 60 * 60 * 1000).toISOString();
+
+  // A unit whose words are learned and whose grammar is read, so the only
+  // thing that can stand between her and the test is the attempt limit.
+  const word = (id: string) => ({ id, status: ContentStatus.PUBLISHED, unitId: 'u1' });
+  const learned = (itemId: string) => ({ id: `p-${itemId}`, itemId, learnedAt: new Date() });
+  const grammarSection = (id: string) => ({
+    id,
+    unitId: 'u1',
+    type: { progressComponent: 'grammar' },
+  });
+
+  it('stops her when her tries are spent and nothing is open', async () => {
+    const service = serviceOver(spent, { 'assessment.max_attempts': 2 });
+
+    const { assessmentState } = await service.unitProgress(student, 'u1');
+
+    expect(assessmentState.canStart).toBe(false);
+    expect(assessmentState.blockedBecause).toBe('no_attempts_left');
+  });
+
+  it('lets her sit it again while the test is open', async () => {
+    const service = serviceOver(spent, {
+      'assessment.max_attempts': 2,
+      'assessment.attempts_open_until': inAnHour(),
+    });
+
+    const { assessmentState } = await service.unitProgress(student, 'u1');
+
+    expect(assessmentState.canStart).toBe(true);
+    expect(assessmentState.blockedBecause).toBeNull();
+    expect(assessmentState.attemptsLeft).toBeNull();
+  });
+
+  it('still shows the teacher the rule she set underneath', async () => {
+    // Otherwise an opening reads as the limit having been lost, and the next
+    // person to look cannot tell what the test goes back to.
+    const service = serviceOver(spent, {
+      'assessment.max_attempts': 2,
+      'assessment.attempts_open_until': inAnHour(),
+    });
+
+    const { assessmentState } = await service.unitProgress(student, 'u1');
+
+    expect(assessmentState.savedMaxAttempts).toBe(2);
+    expect(assessmentState.attemptsOpenUntil).not.toBeNull();
+  });
+
+  it('closes by itself once the moment passes', async () => {
+    const service = serviceOver(spent, {
+      'assessment.max_attempts': 2,
+      'assessment.attempts_open_until': anHourAgo(),
+    });
+
+    const { assessmentState } = await service.unitProgress(student, 'u1');
+
+    expect(assessmentState.canStart).toBe(false);
+    expect(assessmentState.blockedBecause).toBe('no_attempts_left');
+    expect(assessmentState.attemptsOpenUntil).toBeNull();
+  });
+
+  it('refuses her at the door when the opening has passed', async () => {
+    const service = serviceOver(
+      {
+        ...spent,
+        drawn: 4,
+        vocabularyItem: [word('w1')],
+        vocabularyProgress: [learned('w1')],
+        unitSection: [grammarSection('s1')],
+        sectionProgress: [{ sectionId: 's1' }],
+      },
+      { 'assessment.max_attempts': 2, 'assessment.attempts_open_until': anHourAgo() },
+    );
+
+    await expect(
+      service.startActivity(student, 'u1', QuestionPurpose.ASSESSMENT),
+    ).rejects.toThrow(/tries/i);
+  });
+
+  it('opens the door while it is open, and not only the screen', async () => {
+    // The screen and the door must agree: being told she has a try and then
+    // refused it is worse than being told she has none.
+    const service = serviceOver(
+      {
+        ...spent,
+        drawn: 4,
+        vocabularyItem: [word('w1')],
+        vocabularyProgress: [learned('w1')],
+        unitSection: [grammarSection('s1')],
+        sectionProgress: [{ sectionId: 's1' }],
+      },
+      { 'assessment.max_attempts': 2, 'assessment.attempts_open_until': inAnHour() },
+    );
+
+    // Admission is what this is about: she is let in rather than turned away
+    // at the limit. What the attempt then draws is the question engine's
+    // business, and has tests of its own.
+    await expect(
+      service.startActivity(student, 'u1', QuestionPurpose.ASSESSMENT),
+    ).resolves.toBeDefined();
+  });
+
+  it('leaves the practice activity alone, which has a limit of its own', async () => {
+    // The opening is for the test. A practice activity is unlimited by its
+    // own rule and must not start depending on a setting meant for the test.
+    const service = serviceOver(
+      {
+        questions: 4,
+        drawn: 4,
+        attempts: [{ scorePercent: 50 }],
+        vocabularyItem: [word('w1')],
+        vocabularyProgress: [learned('w1')],
+      },
+      { 'assessment.attempts_open_until': anHourAgo(), 'activity.max_attempts': null },
+    );
+
+    await expect(
+      service.startActivity(student, 'u1', QuestionPurpose.ACTIVITY),
+    ).resolves.toBeDefined();
   });
 });

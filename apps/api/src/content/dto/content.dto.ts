@@ -5,11 +5,14 @@ import {
   IsBoolean,
   IsEnum,
   IsInt,
+  IsISO8601,
   IsNotEmpty,
   IsOptional,
   IsString,
+  Max,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import { ContentStatus } from '@prisma/client';
 
@@ -192,4 +195,39 @@ export class ListContentQuery {
   @IsBoolean()
   @Type(() => Boolean)
   includeDrafts?: boolean;
+}
+
+/**
+ * What a teacher may change about a unit's test.
+ *
+ * Both fields are optional and mean different things when absent and when
+ * null: absent leaves the rule alone, null clears it — no limit at all for
+ * the attempts, no opening running for the moment.
+ */
+export class UpdateAssessmentRulesDto {
+  /**
+   * Tries allowed, or null for no limit.
+   *
+   * The ceiling is there so a slip of the keyboard cannot set a number that
+   * means nothing; twenty tries at one test is already past any rule a
+   * teacher would describe as a limit.
+   */
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @IsInt()
+  @Min(1)
+  @Max(20)
+  maxAttempts?: number | null;
+
+  /**
+   * When a temporary opening ends, as an ISO moment, or null to end it now.
+   *
+   * It is checked against the clock in the service rather than here, because
+   * "in the future" is a fact about when the request arrives, and a message
+   * about a time that has already passed is worth more than a rejected field.
+   */
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @IsISO8601()
+  attemptsOpenUntil?: string | null;
 }

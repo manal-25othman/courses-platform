@@ -403,7 +403,12 @@ export interface PresentedQuestion {
 /** The rules that will govern a unit's test. Read-only. */
 export interface AssessmentRules {
   passingScore: number;
+  /** What a girl meets right now: null while the test is open, or no limit. */
   maxAttempts: number | null;
+  /** The teacher's standing rule, which an opening suspends but does not change. */
+  savedMaxAttempts: number | null;
+  /** When a temporary opening ends, or null when none is running. */
+  attemptsOpenUntil: string | null;
   questionCount: number | null;
   resultPolicy: string;
 }
@@ -614,6 +619,10 @@ export interface AssessmentState {
   questionCount: number;
   passMarkPercent: number;
   maxAttempts: number | null;
+  /** Her teacher's standing rule, which an opening suspends. */
+  savedMaxAttempts: number | null;
+  /** When her teacher's opening ends, or null when none is running. */
+  attemptsOpenUntil: string | null;
   attemptsUsed: number;
   attemptsLeft: number | null;
   bestScorePercent: number | null;
