@@ -14,16 +14,21 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'apply = CHANGE the database. check = look only. runtime = prove the API can connect. usernames = list names that differ only in capitals. content = list each course, its units and their published state. sessions = count sign-ins and renewals by the hour, to see sessions dying early. home = open a student home screen through the code the screen itself runs, to see what it answers her. All but apply change nothing.'
+        description: 'apply = CHANGE the database. check = look only. runtime = prove the API can connect. usernames = list names that differ only in capitals. content = list each course, its units and their published state. sessions = count sign-ins and renewals by the hour, to see sessions dying early. home = open a student home screen through the code the screen itself runs, to see what it answers her. hide = take ONE named unit off the student screens, which is what the teacher Hide button does (needs unit, and confirm: HIDE). All but apply and hide change nothing.'
         required: true
         # check is the safe default, and it now FAILS when production is behind
         # rather than reporting success — a green read-only run that had found
         # an unapplied migration is how a shipped game stayed invisible.
         default: check
         type: choice
-        options: [check, runtime, usernames, content, sessions, home, apply]
+        options: [check, runtime, usernames, content, sessions, home, hide, apply]
+      unit:
+        description: 'For hide only: the unit title (e.g. test) or its id. Ignored by every other mode.'
+        required: false
+        default: ''
+        type: string
       confirm:
-        description: 'For apply only: type APPLY to confirm. Ignored for check — and setting it does NOT switch the mode.'
+        description: 'For apply: type APPLY. For hide: type HIDE. Ignored for check — and setting it does NOT switch the mode.'
         required: false
         default: ''
         type: string
@@ -114,11 +119,13 @@ jobs:
       # The script does the guarding and the checking. It refuses a local or
       # development database, never prints the connection string, and makes
       # fifteen assertions about the result rather than reporting success.
-      - name: ${{ inputs.mode == 'apply' && 'Apply migrations and verify' || (inputs.mode == 'usernames' && 'Look for username collisions' || (inputs.mode == 'content' && 'Report what each course holds' || (inputs.mode == 'sessions' && 'Report how sessions are behaving' || 'Read-only check'))) }}
+      - name: ${{ inputs.mode == 'apply' && 'Apply migrations and verify' || (inputs.mode == 'usernames' && 'Look for username collisions' || (inputs.mode == 'content' && 'Report what each course holds' || (inputs.mode == 'sessions' && 'Report how sessions are behaving' || (inputs.mode == 'hide' && 'Hide one unit from the students' || 'Read-only check')))) }}
         if: inputs.mode != 'runtime' && inputs.mode != 'home'
         env:
           DIRECT_URL: ${{ secrets.PRODUCTION_DIRECT_URL }}
           # Through the environment rather than interpolated into the command,
           # so the input is data and never becomes shell.
           MODE: ${{ inputs.mode }}
+          UNIT: ${{ inputs.unit }}
+          CONFIRM: ${{ inputs.confirm }}
         run: node tooling/deploy/production-database.mjs "$MODE"

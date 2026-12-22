@@ -603,6 +603,98 @@ async function reportSessions(db) {
 }
 
 /** Prints the content report, and says what it means for a student. */
+/**
+ * Takes one unit off the students' screens, and nothing else.
+ *
+ * A unit called "test" sat in the girls' course for weeks because the only
+ * way to hide one is a button on a screen the teacher has to be at. This is
+ * the same change that button makes — PUBLISHED becomes DRAFT — reached from
+ * here, for one unit named on purpose.
+ *
+ * It is not a delete. The unit, its words and its questions stay exactly as
+ * they are; a student simply stops being shown it, and publishing it again
+ * puts it back. Without the confirmation it changes nothing and only says
+ * what it would do, and it refuses to act when the name matches more than
+ * one unit, because guessing which is the wrong thing to be brave about.
+ */
+async function hideUnit(db, { unit, confirm }) {
+  if (!unit) {
+    console.error('Which unit? Pass its title or its id as the "unit" input.');
+    process.exit(2);
+  }
+
+  const matches = await db.$queryRawUnsafe(
+    `
+      SELECT u.id, u.title, u.status, u.order_index AS idx,
+             c.title AS course, s.name AS school
+      FROM units u
+      JOIN courses c ON c.id = u.course_id
+      LEFT JOIN schools s ON s.id = c.owner_school_id
+      WHERE u.id::text = $1 OR lower(u.title) = lower($1)
+      ORDER BY s.name, c.title, u.order_index
+    `,
+    unit,
+  );
+
+  if (matches.length === 0) {
+    console.error(`No unit is called "${unit}", and no unit has that id. Nothing was changed.`);
+    process.exit(1);
+  }
+
+  console.log(`Units matching "${unit}":\n`);
+  for (const row of matches) {
+    console.log(
+      `  ${row.school ?? '(no school)'} — "${row.course}"` +
+        `  ${String(row.idx).padStart(2)}. ${row.title}  [${row.status}]`,
+    );
+  }
+
+  if (matches.length > 1) {
+    console.error('\nMore than one unit matches. Pass the id of the one you mean instead.');
+    process.exit(1);
+  }
+
+  const [found] = matches;
+
+  if (found.status !== 'PUBLISHED') {
+    console.log(`\nIt is already ${found.status}, so no student can open it. Nothing to do.`);
+    return;
+  }
+
+  if (confirm !== 'HIDE') {
+    console.log('\nThis would set it to DRAFT, which takes it off the students\' screens.');
+    console.log('Nothing has been changed. To do it, run again with confirm: HIDE.');
+    return;
+  }
+
+  await db.$executeRawUnsafe(`UPDATE units SET status = 'DRAFT' WHERE id = $1::uuid`, found.id);
+
+  const [after] = await db.$queryRawUnsafe(`SELECT status FROM units WHERE id = $1::uuid`, found.id);
+
+  // Written down where every other change to a school is written down, so
+  // this does not become a unit that quietly changed with no record of who
+  // or when.
+  try {
+    await db.$executeRawUnsafe(
+      `
+        INSERT INTO audit_log (id, school_id, actor_user_id, action, target_type, target_id, metadata)
+        SELECT gen_random_uuid(), c.owner_school_id, NULL, 'content.unit_hidden', 'unit', u.id,
+               jsonb_build_object('title', u.title, 'from', 'PUBLISHED', 'to', 'DRAFT',
+                                  'by', 'production-database tooling')
+        FROM units u JOIN courses c ON c.id = u.course_id
+        WHERE u.id = $1::uuid
+      `,
+      found.id,
+    );
+  } catch (error) {
+    console.log(`(The change was made; the audit row was not: ${error.message})`);
+  }
+
+  console.log(`\n"${found.title}" is now ${after.status}. Students no longer see it.`);
+  console.log('Nothing was deleted: its words and questions are untouched, and the teacher');
+  console.log('can publish it again from her own screen whenever she wants it back.');
+}
+
 async function reportContent(db) {
   const units = await courseContent(db);
 
@@ -655,10 +747,11 @@ async function main() {
     mode !== 'apply' &&
     mode !== 'usernames' &&
     mode !== 'content' &&
-    mode !== 'sessions'
+    mode !== 'sessions' &&
+    mode !== 'hide'
   ) {
     console.error(
-      'Usage: DIRECT_URL=… node tooling/deploy/production-database.mjs <check|apply|usernames|content|sessions>',
+      'Usage: DIRECT_URL=… node tooling/deploy/production-database.mjs <check|apply|usernames|content|sessions|hide>',
     );
     process.exit(2);
   }
@@ -686,6 +779,8 @@ async function main() {
             ? 'read-only course content report'
             : mode === 'sessions'
               ? 'read-only session behaviour report'
+              : mode === 'hide'
+                ? 'take ONE named unit off the students\' screens'
               : 'read-only check'
     }\n`,
   );
@@ -695,11 +790,12 @@ async function main() {
     needs none applied, which is the point: it is what tells you whether the
     case-insensitive migration is safe to apply at all.
   */
-  if (mode === 'content' || mode === 'sessions') {
+  if (mode === 'content' || mode === 'sessions' || mode === 'hide') {
     const db = new PrismaClient({ datasourceUrl: url });
     try {
       if (mode === 'content') await reportContent(db);
-      else await reportSessions(db);
+      else if (mode === 'sessions') await reportSessions(db);
+      else await hideUnit(db, { unit: process.env.UNIT, confirm: process.env.CONFIRM });
     } finally {
       await db.$disconnect();
     }
