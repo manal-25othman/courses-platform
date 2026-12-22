@@ -1269,3 +1269,83 @@ describe('assessment question pool', () => {
     expect(progress.assessmentState.questionCount).toBe(10);
   });
 });
+
+/**
+ * The shape of the student's own screen, rather than what it says.
+ *
+ * A transaction per unit is what took the teacher's screens down in August,
+ * and this screen kept that shape until a course with several published units
+ * made it answer every girl with a server error. So what is asserted here is
+ * the count: one transaction for the screen, however many units her course
+ * holds.
+ */
+describe('LearningService listUnits opens one transaction', () => {
+  function serviceOverUnits(count: number) {
+    const units = Array.from({ length: count }, (_, i) => ({
+      id: `u${i + 1}`,
+      title: `Unit ${i + 1}`,
+      description: null,
+      orderIndex: i,
+      countsTowardCompletion: true,
+      status: ContentStatus.PUBLISHED,
+    }));
+
+    const tx = {
+      unit: {
+        findMany: async () => units,
+        findFirst: async ({ where }: { where: { id?: string } }) =>
+          units.find((unit) => unit.id === where.id) ?? null,
+        findUnique: async () => ({ countsTowardCompletion: true }),
+      },
+      vocabularyItem: { findMany: async () => [], findFirst: async () => null },
+      vocabularyProgress: { findMany: async () => [], count: async () => 0 },
+      unitSection: { findMany: async () => [], findFirst: async () => null },
+      sectionProgress: { findMany: async () => [], count: async () => 0 },
+      question: { count: async () => 0, findMany: async () => [] },
+      activityAttempt: { findMany: async () => [], findFirst: async () => null, count: async () => 0 },
+    };
+
+    const opened = { transactions: 0 };
+    const prisma = {
+      forSchool: async <T>(_school: string, work: (t: typeof tx) => Promise<T>) => {
+        opened.transactions += 1;
+        return work(tx);
+      },
+      forStudent: async <T>(_school: string, _user: string, work: (t: typeof tx) => Promise<T>) => {
+        opened.transactions += 1;
+        return work(tx);
+      },
+    } as unknown as PrismaService;
+
+    return {
+      service: new LearningService(prisma, settingsWith(), new QuestionEngineService()),
+      opened,
+    };
+  }
+
+  it('opens one transaction for a course of seven units, not eight', async () => {
+    const { service, opened } = serviceOverUnits(7);
+
+    const listed = await service.listUnits(student);
+
+    expect(listed).toHaveLength(7);
+    expect(opened.transactions).toBe(1);
+  });
+
+  it('still opens one for a course of eighteen', async () => {
+    const { service, opened } = serviceOverUnits(18);
+
+    await service.listUnits(student);
+
+    expect(opened.transactions).toBe(1);
+  });
+
+  it('keeps the units in the order the course sets', async () => {
+    const { service } = serviceOverUnits(4);
+
+    const listed = await service.listUnits(student);
+
+    expect(listed.map((unit) => unit.title)).toEqual(['Unit 1', 'Unit 2', 'Unit 3', 'Unit 4']);
+    expect(listed.every((unit) => unit.progress.unitId === unit.id)).toBe(true);
+  });
+});

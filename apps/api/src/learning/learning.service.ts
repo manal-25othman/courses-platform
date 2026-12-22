@@ -162,13 +162,23 @@ export class LearningService {
 
   // --- Navigation ----------------------------------------------------------
 
-  /** The units she can work on, each with how far she has got. */
+  /**
+   * The units she can work on, each with how far she has got.
+   *
+   * One transaction for the whole screen, and the units walked one at a time
+   * inside it. Asking for each unit's progress separately opened a
+   * transaction per unit and ran them all at once, which is the shape that
+   * exhausted the connection pool on the teacher's screens in August; hers
+   * was left as it was because her course had one published unit in it. The
+   * morning her teacher published four more, this screen started answering
+   * every girl with a server error.
+   */
   async listUnits(actor: CurrentUser) {
     this.assertStudent(actor);
     const schoolId = this.schoolOf(actor);
 
-    const units = await this.prisma.forStudent(schoolId, actor.userId, (tx) =>
-      tx.unit.findMany({
+    return this.prisma.forStudent(schoolId, actor.userId, async (tx) => {
+      const units = await tx.unit.findMany({
         // Her own school's course, named rather than inferred. Row-level
         // security admits a shared master course as well as this school's
         // own, so asking only for "published units" once put another
@@ -178,20 +188,21 @@ export class LearningService {
           course: { ownerSchoolId: schoolId },
         },
         orderBy: { orderIndex: 'asc' },
-      }),
-    );
+      });
 
-    const progress = await Promise.all(
-      units.map((unit) => this.unitProgress(actor, unit.id)),
-    );
+      const rows = [];
+      for (const unit of units) {
+        rows.push({
+          id: unit.id,
+          title: unit.title,
+          description: unit.description,
+          orderIndex: unit.orderIndex,
+          progress: await this.progressWithin(tx, actor, unit.id),
+        });
+      }
 
-    return units.map((unit, i) => ({
-      id: unit.id,
-      title: unit.title,
-      description: unit.description,
-      orderIndex: unit.orderIndex,
-      progress: progress[i],
-    }));
+      return rows;
+    });
   }
 
   /**
