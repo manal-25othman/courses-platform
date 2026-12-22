@@ -14,14 +14,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'apply = CHANGE the database. check = look only. runtime = prove the API can connect. usernames = list names that differ only in capitals. content = list each course, its units and their published state. sessions = count sign-ins and renewals by the hour, to see sessions dying early. All but apply change nothing.'
+        description: 'apply = CHANGE the database. check = look only. runtime = prove the API can connect. usernames = list names that differ only in capitals. content = list each course, its units and their published state. sessions = count sign-ins and renewals by the hour, to see sessions dying early. home = open a student home screen through the code the screen itself runs, to see what it answers her. All but apply change nothing.'
         required: true
         # check is the safe default, and it now FAILS when production is behind
         # rather than reporting success — a green read-only run that had found
         # an unapplied migration is how a shipped game stayed invisible.
         default: check
         type: choice
-        options: [check, runtime, usernames, content, sessions, apply]
+        options: [check, runtime, usernames, content, sessions, home, apply]
       confirm:
         description: 'For apply only: type APPLY to confirm. Ignored for check — and setting it does NOT switch the mode.'
         required: false
@@ -63,7 +63,12 @@ jobs:
           DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
           MODE: ${{ inputs.mode }}
         run: |
-          if [ "$MODE" = "runtime" ]; then
+          if [ "$MODE" = "home" ]; then
+            if [ -z "$DATABASE_URL" ] || [ -z "$DIRECT_URL" ]; then
+              echo "::error::Opening a home screen needs both PRODUCTION_DATABASE_URL and PRODUCTION_DIRECT_URL."
+              exit 1
+            fi
+          elif [ "$MODE" = "runtime" ]; then
             if [ -z "$DATABASE_URL" ]; then
               echo "::error::The PRODUCTION_DATABASE_URL secret is not set on the production environment."
               echo "It holds the connection the running API uses: the app_user role, through the pooler."
@@ -91,11 +96,26 @@ jobs:
           DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
         run: node tooling/deploy/runtime-connection.mjs
 
+      # Builds the API so the check can call the service the screen calls,
+      # rather than a copy of its queries that could agree with itself.
+      - name: Build the API
+        if: inputs.mode == 'home'
+        run: npm run build -w @courses/api
+
+      # Read-only. It lists units and counts progress through the restricted
+      # role, with the policies in force, and names no girl.
+      - name: Open a girl's home screen
+        if: inputs.mode == 'home'
+        env:
+          DIRECT_URL: ${{ secrets.PRODUCTION_DIRECT_URL }}
+          DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
+        run: node tooling/deploy/verify-student-home.mjs
+
       # The script does the guarding and the checking. It refuses a local or
       # development database, never prints the connection string, and makes
       # fifteen assertions about the result rather than reporting success.
       - name: ${{ inputs.mode == 'apply' && 'Apply migrations and verify' || (inputs.mode == 'usernames' && 'Look for username collisions' || (inputs.mode == 'content' && 'Report what each course holds' || (inputs.mode == 'sessions' && 'Report how sessions are behaving' || 'Read-only check'))) }}
-        if: inputs.mode != 'runtime'
+        if: inputs.mode != 'runtime' && inputs.mode != 'home'
         env:
           DIRECT_URL: ${{ secrets.PRODUCTION_DIRECT_URL }}
           # Through the environment rather than interpolated into the command,

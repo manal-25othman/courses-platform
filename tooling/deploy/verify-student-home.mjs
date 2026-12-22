@@ -1,0 +1,156 @@
+/**
+ * Opens a girl's home screen against the real database, without being her.
+ *
+ * Every other check here asks what a stranger can see, which stops at the
+ * sign-in. The screen that broke is behind it, and nobody can answer for it
+ * without either her password — which is hers — or the teacher opening the
+ * site herself. So this runs the API's own code, the same `listUnits` the
+ * screen calls, against production data, through the same restricted role the
+ * running service uses, with the same row-level policies in force.
+ *
+ * Read-only: it lists units and counts progress. It writes nothing, and it
+ * names nobody — a school, a count and a time, never a girl.
+ *
+ *   DIRECT_URL=…  DATABASE_URL=…  node tooling/deploy/verify-student-home.mjs
+ *
+ * DIRECT_URL is used once, to find one account to stand in for; DATABASE_URL
+ * is the connection the API itself runs on, and everything that matters
+ * happens on it.
+ */
+import 'reflect-metadata';
+import { PrismaClient } from '@prisma/client';
+
+const DIRECT = process.env.DIRECT_URL;
+
+if (!DIRECT || !process.env.DATABASE_URL) {
+  console.error('Both DIRECT_URL and DATABASE_URL are needed.');
+  console.error('DATABASE_URL must be the app_user connection the running API uses.');
+  process.exit(2);
+}
+
+const dist = (path) => new URL(`../../apps/api/dist/${path}`, import.meta.url).href;
+
+let PrismaService;
+let SettingsService;
+let QuestionEngineService;
+let LearningService;
+
+try {
+  ({ PrismaService } = await import(dist('prisma/prisma.service.js')));
+  ({ SettingsService } = await import(dist('settings/settings.service.js')));
+  ({ QuestionEngineService } = await import(dist('questions/question-engine.service.js')));
+  ({ LearningService } = await import(dist('learning/learning.service.js')));
+} catch (error) {
+  console.error('The API has not been built. Run: npm run build -w @courses/api');
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(2);
+}
+
+const results = [];
+
+function record(name, ok, detail) {
+  results.push({ name, ok, detail });
+  console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
+}
+
+/**
+ * One account per school to stand in for, found through the owner connection.
+ *
+ * It has to be the owner: the policies answer a question asked without a
+ * school with nothing, and the school is exactly what is being looked up.
+ * Only the two ids travel on; no name is read at all.
+ */
+async function standIns() {
+  const owner = new PrismaClient({ datasourceUrl: DIRECT });
+
+  try {
+    return await owner.$queryRawUnsafe(`
+      SELECT DISTINCT ON (u.school_id)
+        u.id         AS user_id,
+        u.school_id  AS school_id,
+        s.name       AS school
+      FROM users u
+      JOIN student_profiles p ON p.user_id = u.id
+      LEFT JOIN schools s ON s.id = u.school_id
+      WHERE u.deleted_at IS NULL AND u.status = 'ACTIVE'
+      ORDER BY u.school_id, u.created_at
+    `);
+  } finally {
+    await owner.$disconnect();
+  }
+}
+
+async function main() {
+  console.log('\nOpening a girl\'s home screen through the API\'s own code\n');
+
+  const girls = await standIns();
+
+  if (girls.length === 0) {
+    console.log('  No active student accounts at all. Nothing to open.\n');
+    process.exit(1);
+  }
+
+  // The service's own connection: the restricted role, with the policies in
+  // force. It refuses to start on a role that can ignore them, which is the
+  // first thing this proves.
+  const prisma = new PrismaService();
+  await prisma.onModuleInit();
+  record('The API connects as a role the policies apply to', true, 'the service refuses any other');
+
+  const learning = new LearningService(prisma, new SettingsService(prisma), new QuestionEngineService());
+
+  try {
+    for (const girl of girls) {
+      const actor = { userId: girl.user_id, schoolId: girl.school_id, role: 'STUDENT' };
+      const started = Date.now();
+
+      try {
+        const units = await learning.listUnits(actor);
+        const elapsed = Date.now() - started;
+        const locked = units.filter((unit) => unit.lock?.locked).length;
+        const open = units.length - locked;
+
+        record(
+          `${girl.school ?? '(no school)'}: her home screen answers`,
+          units.length > 0,
+          `${units.length} unit${units.length === 1 ? '' : 's'} in ${elapsed} ms — ${open} open, ${locked} waiting`,
+        );
+
+        // The screen asks for everything at once; a girl should never wait
+        // this long for it, and the failure it replaced was a timeout.
+        record(
+          `${girl.school ?? '(no school)'}: and answers quickly enough to be a screen`,
+          elapsed < 5_000,
+          `${elapsed} ms`,
+        );
+
+        for (const unit of units) {
+          const p = unit.progress;
+          console.log(
+            `       ${String(unit.orderIndex).padStart(2)}. ${unit.title}` +
+              `${unit.lock?.locked ? `  [waiting for ${unit.lock.afterUnitTitle}]` : ''}` +
+              `  ${p.overallPercent}%${p.isComplete ? ' — finished' : ''}`,
+          );
+        }
+      } catch (error) {
+        record(
+          `${girl.school ?? '(no school)'}: her home screen answers`,
+          false,
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+    }
+  } finally {
+    await prisma.$disconnect();
+  }
+
+  const failed = results.filter((result) => !result.ok);
+  console.log(
+    failed.length === 0
+      ? '\n  Every home screen opened.\n'
+      : `\n  ${failed.length} failed.\n`,
+  );
+  process.exit(failed.length === 0 ? 0 : 1);
+}
+
+await main();
