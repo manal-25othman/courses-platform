@@ -45,8 +45,10 @@ export async function cachedSetting<T>(key: string, load: () => Promise<T>): Pro
   const cache = store.getStore();
   if (!cache) return load();
 
-  const known = cache.get(key);
-  if (known !== undefined) return known as Promise<T>;
+  // `has`, not a truthy value: a key that is set nowhere resolves to
+  // undefined, and that is an answer worth remembering too. Asked by value,
+  // "set nowhere" looked like "never asked" and was fetched again every time.
+  if (cache.has(key)) return cache.get(key) as Promise<T>;
 
   const pending = load();
   cache.set(key, pending);
@@ -64,4 +66,23 @@ export async function cachedSetting<T>(key: string, load: () => Promise<T>): Pro
 /** Forgets everything this request had cached, after a value is written. */
 export function forgetCachedSettings(): void {
   store.getStore()?.clear();
+}
+
+/**
+ * Puts an answer into this request's cache without asking the database.
+ *
+ * A screen that walks a girl's whole course asks the same handful of keys
+ * against each unit in turn, and each one is a different question, so the
+ * cache above never sees a repeat: eight keys across seven units is
+ * fifty-six round trips for facts that one query could have brought back
+ * together. The screen fetches them in one go and puts the answers here,
+ * where `cachedSetting` then finds them.
+ *
+ * Outside a request there is no store and this does nothing, which is what
+ * keeps a script or a test reading the database exactly as before.
+ */
+export function primeCachedSetting(key: string, value: unknown): void {
+  const cache = store.getStore();
+  if (!cache) return;
+  cache.set(key, Promise.resolve(value));
 }

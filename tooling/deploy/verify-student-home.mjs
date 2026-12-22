@@ -37,12 +37,14 @@ let PrismaService;
 let SettingsService;
 let QuestionEngineService;
 let LearningService;
+let withSettingsCache;
 
 try {
   ({ PrismaService } = await import(dist('prisma/prisma.service.js')));
   ({ SettingsService } = await import(dist('settings/settings.service.js')));
   ({ QuestionEngineService } = await import(dist('questions/question-engine.service.js')));
   ({ LearningService } = await import(dist('learning/learning.service.js')));
+  ({ withSettingsCache } = await import(dist('settings/settings-cache.js')));
 } catch (error) {
   console.error('The API has not been built. Run: npm run build -w @courses/api');
   console.error(error instanceof Error ? error.message : String(error));
@@ -83,6 +85,28 @@ async function standIns() {
   }
 }
 
+/**
+ * What the screen cost, in trips to the database.
+ *
+ * Time measured from here is mostly distance — the service sits beside the
+ * database and this does not — but the number of round trips is the same
+ * wherever it is run from, and it is what multiplies as the teacher adds
+ * units. So that is the figure to work against.
+ */
+function reportQueries(seen, unitCount) {
+  let total = 0;
+  for (const count of seen.values()) total += count;
+
+  console.log(
+    `       ${total} queries for the screen, about ${Math.round(total / Math.max(unitCount, 1))} a unit:`,
+  );
+
+  const worst = [...seen.entries()].sort((a, b) => b[1] - a[1]).slice(0, 14);
+  for (const [shape, count] of worst) {
+    console.log(`         ${String(count).padStart(3)} ×  ${shape}`);
+  }
+}
+
 async function main() {
   console.log('\nOpening a girl\'s home screen through the API\'s own code\n');
 
@@ -96,7 +120,22 @@ async function main() {
   // The service's own connection: the restricted role, with the policies in
   // force. It refuses to start on a role that can ignore them, which is the
   // first thing this proves.
-  const prisma = new PrismaService();
+  //
+  // It is asked for its queries as well, because the screen's cost is the
+  // number of times it goes to the database and back, and that is a number
+  // worth seeing rather than guessing at. Prisma reports the statement with
+  // its values still held apart, so what is counted here is shapes — never a
+  // girl's name, her answers or anything she typed.
+  const prisma = new PrismaService({ log: [{ emit: 'event', level: 'query' }] });
+  const seen = new Map();
+  let counting = false;
+
+  prisma.$on('query', ({ query }) => {
+    if (!counting) return;
+    const shape = query.length > 80 ? `${query.slice(0, 80)}…` : query;
+    seen.set(shape, (seen.get(shape) ?? 0) + 1);
+  });
+
   await prisma.onModuleInit();
   record('The API connects as a role the policies apply to', true, 'the service refuses any other');
 
@@ -105,11 +144,17 @@ async function main() {
   try {
     for (const girl of girls) {
       const actor = { userId: girl.user_id, schoolId: girl.school_id, role: 'STUDENT' };
+      seen.clear();
+      counting = true;
       const started = Date.now();
 
       try {
-        const units = await learning.listUnits(actor);
+        // Inside a settings cache, as every real request is: the API wraps
+        // each one, and without it this would count round trips no girl ever
+        // makes.
+        const units = await withSettingsCache(() => learning.listUnits(actor));
         const elapsed = Date.now() - started;
+        counting = false;
         const locked = units.filter((unit) => unit.lock?.locked).length;
         const open = units.length - locked;
 
@@ -145,6 +190,8 @@ async function main() {
               `  ${p.overallPercent}%${p.isComplete ? ' — finished' : ''}`,
           );
         }
+
+        reportQueries(seen, units.length);
       } catch (error) {
         record(
           `${girl.school ?? '(no school)'}: her home screen answers`,

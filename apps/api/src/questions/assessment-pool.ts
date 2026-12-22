@@ -30,6 +30,15 @@ export interface Pool {
   where: { unitId: string; purpose: QuestionPurpose; status: ContentStatus; needsReview: boolean };
   /** True when the unit has test questions of its own. */
   curated: boolean;
+  /**
+   * How many questions the pool holds.
+   *
+   * Deciding which pool to use means counting one of them, and every caller
+   * then wanted that number — so each counted it again, with the very same
+   * query, immediately after. On a girl's home screen that was one wasted
+   * round trip per unit. It is carried here instead.
+   */
+  count: number;
 }
 
 /** Counts what is there, then says where the test will draw from. */
@@ -41,7 +50,15 @@ export async function assessmentPool(
     where: { unitId, purpose: QuestionPurpose.ASSESSMENT, ...SETTLED },
   });
 
-  return curated > 0
-    ? { where: { unitId, purpose: QuestionPurpose.ASSESSMENT, ...SETTLED }, curated: true }
-    : { where: { unitId, purpose: QuestionPurpose.ACTIVITY, ...SETTLED }, curated: false };
+  if (curated > 0) {
+    return {
+      where: { unitId, purpose: QuestionPurpose.ASSESSMENT, ...SETTLED },
+      curated: true,
+      count: curated,
+    };
+  }
+
+  const where = { unitId, purpose: QuestionPurpose.ACTIVITY, ...SETTLED };
+
+  return { where, curated: false, count: await tx.question.count({ where }) };
 }

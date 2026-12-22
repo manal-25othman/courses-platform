@@ -1,8 +1,8 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, SettingScope } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { cachedSetting, forgetCachedSettings } from './settings-cache';
-import { SettingKey, SettingScopeRef } from './settings.types';
+import { cachedSetting, forgetCachedSettings, primeCachedSetting } from './settings-cache';
+import { SETTING_KEYS, SettingKey, SettingScopeRef } from './settings.types';
 
 /**
  * Reads configuration values from the database.
@@ -23,6 +23,75 @@ export class SettingsService {
    *
    * @returns the first value found, or `undefined` if the key is not set anywhere.
    */
+/**
+   * The question a key and a scope chain make, which the cache is keyed by.
+   *
+   * Written once here because {@link resolve} and {@link prime} must agree on
+   * it exactly: a prime under a different string is simply never found, and
+   * the only sign would be a screen that is quietly slow again.
+   */
+  private question(key: SettingKey, chain: SettingScopeRef[]): string {
+    return `${key}|${chain.map(({ scope, scopeId }) => `${scope}:${scopeId ?? ''}`).join('>')}`;
+  }
+
+  /**
+   * Answers every key, for every one of these chains, in one query.
+   *
+   * A screen that walks a course asks the same keys against each unit, and
+   * each unit is a different question, so nothing repeats and nothing is
+   * cached: on a girl's home screen that was eight round trips a unit for
+   * facts that sit in one small table. This brings the whole table's relevant
+   * rows back at once and primes the request's cache with them, so the reads
+   * that follow find their answers without leaving the process.
+   *
+   * It primes every key the platform knows, not a list the caller keeps,
+   * because a list like that drifts the moment somebody adds a key — and the
+   * failure then is invisible, a screen that is slow again for no stated
+   * reason. A key set nowhere is primed as nothing, which is its real answer.
+   *
+   * This is a cache, so it changes no behaviour: a screen that skips it reads
+   * exactly the same values, one query at a time.
+   */
+  async prime(scopes: SettingScopeRef[][]): Promise<void> {
+    const chains = scopes.map((chain) => [
+      ...chain,
+      { scope: SettingScope.GLOBAL, scopeId: null },
+    ]);
+
+    // Every scope named by any chain, asked for once.
+    const wanted = new Map<string, SettingScopeRef>();
+    for (const chain of chains) {
+      for (const ref of chain) {
+        wanted.set(`${ref.scope}:${ref.scopeId ?? ''}`, ref);
+      }
+    }
+
+    if (wanted.size === 0) return;
+
+    const rows = await this.prisma.setting.findMany({
+      where: { OR: [...wanted.values()].map(({ scope, scopeId }) => ({ scope, scopeId })) },
+    });
+
+    const byScope = new Map<string, unknown>();
+    for (const row of rows) {
+      byScope.set(`${row.key}|${row.scope}:${row.scopeId ?? ''}`, row.value);
+    }
+
+    for (const key of Object.values(SETTING_KEYS) as SettingKey[]) {
+      for (const chain of chains) {
+        let answer: unknown;
+        for (const { scope, scopeId } of chain) {
+          const found = byScope.get(`${key}|${scope}:${scopeId ?? ''}`);
+          if (found !== undefined) {
+            answer = found;
+            break;
+          }
+        }
+        primeCachedSetting(this.question(key, chain), answer);
+      }
+    }
+  }
+
   async resolve<T = unknown>(
     key: SettingKey,
     scopes: SettingScopeRef[] = [],
@@ -34,7 +103,7 @@ export class SettingsService {
     // caching them together would hand one scope's value to another. Within
     // one request the same question has the same answer, and asking it forty
     // times -- which a unit list does -- is forty round trips for one fact.
-    const question = `${key}|${chain.map(({ scope, scopeId }) => `${scope}:${scopeId ?? ''}`).join('>')}`;
+    const question = this.question(key, chain);
 
     return cachedSetting(question, async () => {
       // One query for every candidate scope, then pick by the chain's order.

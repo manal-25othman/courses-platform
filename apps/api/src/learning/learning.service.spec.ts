@@ -46,6 +46,9 @@ function settingsWith(overrides: Record<string, unknown> = {}): SettingsService 
   return {
     resolve: async (key: string) => values[key],
     require: async (key: string) => values[key],
+    // Priming is a cache, so a fake that keeps none still answers the same
+    // values — which is exactly what it must not change.
+    prime: async () => undefined,
   } as unknown as SettingsService;
 }
 

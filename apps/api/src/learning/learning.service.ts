@@ -192,6 +192,16 @@ export class LearningService {
       }),
     );
 
+    // Every rule these screens read, fetched once for the whole course.
+    //
+    // Progress is worked out from settings — the weights, the result policy,
+    // what an empty part means, whether the units open in sequence — and each
+    // is asked against the unit it is for, so nothing repeats and the
+    // request's cache never sees a hit. That was eight round trips a unit for
+    // one small table. This changes no value: it is the same answers, brought
+    // back together.
+    await this.settings.prime([[], ...units.map((unit) => this.scopes(unit.id))]);
+
     // One unit at a time, each in its own transaction.
     //
     // What took this screen down was eight transactions at once, not eight
@@ -607,8 +617,11 @@ export class LearningService {
 
     const pool = await this.assessmentPool(tx, unitId);
 
-    const [available, attempts] = await Promise.all([
-      tx.question.count({ where: pool.where }),
+    // The pool counted itself when it decided which questions a test draws
+    // from, so this does not count them a second time.
+    const available = pool.count;
+
+    const [attempts] = await Promise.all([
       tx.activityAttempt.findMany({
         where: {
           studentId,

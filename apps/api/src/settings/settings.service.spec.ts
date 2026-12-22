@@ -4,6 +4,7 @@ import { SettingScope } from '@prisma/client';
 import { SettingsService } from './settings.service';
 import { SETTING_KEYS } from './settings.types';
 import type { PrismaService } from '../prisma/prisma.service';
+import { withSettingsCache } from './settings-cache';
 
 /** A row as the database would return it. */
 interface Row {
@@ -21,17 +22,25 @@ interface Row {
  * against an in-memory store rather than a real database. That keeps them fast
  * and keeps CI from needing a PostgreSQL service.
  */
-function fakePrisma(rows: Row[]) {
+function fakePrisma(rows: Row[], queries = { count: 0 }) {
   let nextId = rows.length;
 
   return {
     setting: {
-      findMany: async ({ where }: { where: { key: string; OR: Array<{ scope: SettingScope; scopeId: string | null }> } }) =>
-        rows.filter(
+      // `key` is optional, because the bulk prefetch asks for every key at
+      // once: it names the scopes it needs and takes whatever is set there.
+      findMany: async ({
+        where,
+      }: {
+        where: { key?: string; OR: Array<{ scope: SettingScope; scopeId: string | null }> };
+      }) => {
+        queries.count += 1;
+        return rows.filter(
           (row) =>
-            row.key === where.key &&
+            (where.key === undefined || row.key === where.key) &&
             where.OR.some((c) => c.scope === row.scope && c.scopeId === row.scopeId),
-        ),
+        );
+      },
 
       findFirst: async ({ where }: { where: { key: string; scope: SettingScope; scopeId: string | null } }) =>
         rows.find(
@@ -161,5 +170,87 @@ describe('SettingsService', () => {
       expect(matching).toHaveLength(1);
       expect(matching[0].value).toBe(75);
     });
+  });
+});
+
+/**
+ * Reading a course's rules without asking once per unit.
+ *
+ * Progress is worked out from settings, and each is asked against the unit it
+ * is for, so on a girl's home screen nothing repeats and the request's cache
+ * never sees a hit: eight keys across seven units was fifty-six round trips
+ * for one small table. The prefetch must bring back the same answers — a
+ * cache that changes a value is not a cache — while going once.
+ */
+describe('SettingsService.prime', () => {
+  const UNIT_A = 'unit-a';
+  const UNIT_B = 'unit-b';
+
+  function serviceOver(rows: Row[]) {
+    const queries = { count: 0 };
+    return { service: new SettingsService(fakePrisma(rows, queries)), queries };
+  }
+
+  const baseRows = (): Row[] => [
+    { id: '1', scope: SettingScope.GLOBAL, scopeId: null, key: KEY, value: 80 },
+    { id: '2', scope: SettingScope.UNIT, scopeId: UNIT_A, key: KEY, value: 50 },
+  ];
+
+  const unitChains = [[{ scope: SettingScope.UNIT, scopeId: UNIT_A }], [{ scope: SettingScope.UNIT, scopeId: UNIT_B }]];
+
+  it('answers each unit exactly what asking one at a time would', async () => {
+    const { service } = serviceOver(baseRows());
+
+    const [primed, asked] = await Promise.all([
+      withSettingsCache(async () => {
+        await service.prime(unitChains);
+        return [
+          await service.resolve(KEY, unitChains[0]),
+          await service.resolve(KEY, unitChains[1]),
+        ];
+      }),
+      withSettingsCache(async () => [
+        await service.resolve(KEY, unitChains[0]),
+        await service.resolve(KEY, unitChains[1]),
+      ]),
+    ]);
+
+    // The unit that overrides it keeps its own value; the other falls back.
+    expect(primed).toEqual([50, 80]);
+    expect(primed).toEqual(asked);
+  });
+
+  it('goes to the database once for the whole course, not once a unit', async () => {
+    const { service, queries } = serviceOver(baseRows());
+
+    await withSettingsCache(async () => {
+      await service.prime(unitChains);
+      await service.resolve(KEY, unitChains[0]);
+      await service.resolve(KEY, unitChains[1]);
+      await service.resolve(SETTING_KEYS.ASSESSMENT_RESULT_POLICY, unitChains[0]);
+    });
+
+    expect(queries.count).toBe(1);
+  });
+
+  it('remembers that a key is set nowhere, rather than asking again', async () => {
+    const { service, queries } = serviceOver([]);
+
+    const answer = await withSettingsCache(async () => {
+      await service.prime(unitChains);
+      return service.resolve(KEY, unitChains[0]);
+    });
+
+    expect(answer).toBeUndefined();
+    expect(queries.count).toBe(1);
+  });
+
+  it('leaves a screen that never primes reading exactly as before', async () => {
+    const { service, queries } = serviceOver(baseRows());
+
+    const answer = await withSettingsCache(() => service.resolve(KEY, unitChains[0]));
+
+    expect(answer).toBe(50);
+    expect(queries.count).toBe(1);
   });
 });
