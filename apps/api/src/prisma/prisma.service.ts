@@ -90,8 +90,25 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     return this.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT set_config('app.current_school_id', ${schoolId}, true)`;
       return work(tx);
-    });
+    }, PrismaService.transactionLimits);
   }
+
+
+  /**
+   * How long one scoped transaction may run.
+   *
+   * Prisma's own default is five seconds, which is not a budget anyone here
+   * chose: it is the number a screen crosses silently and then fails with a
+   * 500 that names a timeout rather than a cause. A teacher's class screen
+   * walks every student across every unit, and the farther the database is
+   * from the service the sooner that crosses five seconds.
+   *
+   * Twenty is still a ceiling, not a licence: the work inside is what keeps
+   * these short, and the screens that do the most are written to hold one
+   * unit or one student at a time. This only means a slow day answers slowly
+   * instead of answering with an error.
+   */
+  private static readonly transactionLimits = { timeout: 20_000, maxWait: 10_000 };
 
   /**
    * Runs `work` confined to one school AND to one student's grade.
@@ -133,7 +150,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
       }
 
       return work(tx);
-    });
+    }, PrismaService.transactionLimits);
   }
 
   /**

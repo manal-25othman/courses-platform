@@ -178,8 +178,8 @@ export class LearningService {
     this.assertStudent(actor);
     const schoolId = this.schoolOf(actor);
 
-    const { units, rows } = await this.prisma.forStudent(schoolId, actor.userId, async (tx) => {
-      const units = await tx.unit.findMany({
+    const units = await this.prisma.forStudent(schoolId, actor.userId, (tx) =>
+      tx.unit.findMany({
         // Her own school's course, named rather than inferred. Row-level
         // security admits a shared master course as well as this school's
         // own, so asking only for "published units" once put another
@@ -189,21 +189,32 @@ export class LearningService {
           course: { ownerSchoolId: schoolId },
         },
         orderBy: { orderIndex: 'asc' },
+      }),
+    );
+
+    // One unit at a time, each in its own transaction.
+    //
+    // What took this screen down was eight transactions at once, not eight
+    // transactions: every girl's page fanned out across the pool until the
+    // pool had nothing left to give. Gathering them into a single transaction
+    // fixed that and bought a second cliff — a unit's progress is around a
+    // dozen queries, and seven units of them ran past the interactive
+    // transaction's own limit, which is the same 500 by another road
+    // (measured against the live database, 2026-12-22).
+    //
+    // Sequential, one transaction each, has neither cliff: one connection in
+    // hand at a time however long her course grows, and each transaction
+    // holding only the work of one unit.
+    const rows = [];
+    for (const unit of units) {
+      rows.push({
+        id: unit.id,
+        title: unit.title,
+        description: unit.description,
+        orderIndex: unit.orderIndex,
+        progress: await this.unitProgress(actor, unit.id),
       });
-
-      const rows = [];
-      for (const unit of units) {
-        rows.push({
-          id: unit.id,
-          title: unit.title,
-          description: unit.description,
-          orderIndex: unit.orderIndex,
-          progress: await this.progressWithin(tx, actor, unit.id),
-        });
-      }
-
-      return { units, rows };
-    });
+    }
 
     // The trail opens one stop at a time: a unit that counts waits for the
     // counting unit before it (client, 2026-12-21). It is worked out here,

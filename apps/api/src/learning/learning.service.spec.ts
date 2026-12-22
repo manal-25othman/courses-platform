@@ -1273,13 +1273,17 @@ describe('assessment question pool', () => {
 /**
  * The shape of the student's own screen, rather than what it says.
  *
- * A transaction per unit is what took the teacher's screens down in August,
- * and this screen kept that shape until a course with several published units
- * made it answer every girl with a server error. So what is asserted here is
- * the count: one transaction for the screen, however many units her course
- * holds.
+ * Her screen failed twice over one course. First it opened a transaction per
+ * unit and ran them all at once, so every girl's page fanned out across the
+ * pool until nothing was left to give. Gathering them into a single
+ * transaction fixed that and found the next cliff: a unit's progress is
+ * around a dozen queries, and seven units of them ran past the interactive
+ * transaction's own limit — the same 500 by another road.
+ *
+ * So the count is not what matters. What matters is that two are never open
+ * at once, and that no single one carries the whole course.
  */
-describe('LearningService listUnits opens one transaction', () => {
+describe('LearningService listUnits holds one connection at a time', () => {
   function serviceOverUnits(count: number) {
     const units = Array.from({ length: count }, (_, i) => ({
       id: `u${i + 1}`,
@@ -1305,17 +1309,42 @@ describe('LearningService listUnits opens one transaction', () => {
       activityAttempt: { findMany: async () => [], findFirst: async () => null, count: async () => 0 },
     };
 
-    const opened = { transactions: 0 };
+    // `open` is how many are open at this instant and `peak` the most that
+    // were ever open together, which is the number the pool feels. `widest`
+    // is the most units any one transaction covered, which is the number the
+    // transaction's own time limit feels.
+    const opened = { transactions: 0, open: 0, peak: 0, widest: 0 };
+    let unitsInThis = 0;
+
+    const run = async <T>(work: (t: typeof tx) => Promise<T>): Promise<T> => {
+      opened.transactions += 1;
+      opened.open += 1;
+      opened.peak = Math.max(opened.peak, opened.open);
+      unitsInThis = 0;
+      try {
+        return await work(tx);
+      } finally {
+        opened.widest = Math.max(opened.widest, unitsInThis);
+        opened.open -= 1;
+      }
+    };
+
+    const countUnit = () => {
+      unitsInThis += 1;
+    };
+
     const prisma = {
-      forSchool: async <T>(_school: string, work: (t: typeof tx) => Promise<T>) => {
-        opened.transactions += 1;
-        return work(tx);
-      },
-      forStudent: async <T>(_school: string, _user: string, work: (t: typeof tx) => Promise<T>) => {
-        opened.transactions += 1;
-        return work(tx);
-      },
+      forSchool: <T>(_school: string, work: (t: typeof tx) => Promise<T>) => run(work),
+      forStudent: <T>(_school: string, _user: string, work: (t: typeof tx) => Promise<T>) =>
+        run(work),
     } as unknown as PrismaService;
+
+    // Every unit whose progress is read inside a transaction counts towards
+    // how wide that transaction is.
+    tx.unit.findUnique = async () => {
+      countUnit();
+      return { countsTowardCompletion: true };
+    };
 
     return {
       service: new LearningService(prisma, settingsWith(), new QuestionEngineService()),
@@ -1323,21 +1352,39 @@ describe('LearningService listUnits opens one transaction', () => {
     };
   }
 
-  it('opens one transaction for a course of seven units, not eight', async () => {
+  it('never has two open at once, for a course of seven units', async () => {
     const { service, opened } = serviceOverUnits(7);
 
     const listed = await service.listUnits(student);
 
     expect(listed).toHaveLength(7);
-    expect(opened.transactions).toBe(1);
+    expect(opened.peak).toBe(1);
   });
 
-  it('still opens one for a course of eighteen', async () => {
+  it('still has only one open for a course of eighteen', async () => {
     const { service, opened } = serviceOverUnits(18);
 
     await service.listUnits(student);
 
-    expect(opened.transactions).toBe(1);
+    expect(opened.peak).toBe(1);
+  });
+
+  it('never puts the whole course inside one transaction', async () => {
+    const { service, opened } = serviceOverUnits(7);
+
+    await service.listUnits(student);
+
+    // One unit's worth of queries per transaction. Seven units in one is the
+    // shape that ran past the five-second limit on the live database.
+    expect(opened.widest).toBe(1);
+  });
+
+  it('and keeps that true as the course grows', async () => {
+    const { service, opened } = serviceOverUnits(18);
+
+    await service.listUnits(student);
+
+    expect(opened.widest).toBe(1);
   });
 
   it('keeps the units in the order the course sets', async () => {
