@@ -519,6 +519,89 @@ async function gradeSpread(db) {
   `);
 }
 
+/**
+ * How sessions are behaving, in counts only.
+ *
+ * Somebody being signed out "every little while" leaves a shape in the audit
+ * log: a sign-in is recorded, a renewal is recorded, and a session that dies
+ * early shows as another sign-in soon after. The one event that silently ends
+ * a session — a refresh token presented twice, which revokes the whole family
+ * — is not recorded at all, so it has to be read from the tokens themselves:
+ * a family whose every token is revoked while its account kept working.
+ *
+ * It names nobody. Accounts are counted, never listed, and no token, hash or
+ * address is read.
+ */
+async function sessionShape(db) {
+  const byHour = await db.$queryRawUnsafe(`
+    SELECT
+      to_char(date_trunc('hour', created_at), 'MM-DD HH24:00') AS hour,
+      action,
+      count(*)                       AS times,
+      count(DISTINCT actor_user_id)  AS accounts
+    FROM audit_log
+    WHERE created_at > now() - interval '48 hours'
+      AND action LIKE 'auth.%'
+    GROUP BY 1, 2
+    ORDER BY 1 DESC, 2
+  `);
+
+  const families = await db.$queryRawUnsafe(`
+    SELECT
+      count(*)                                        AS families,
+      count(*) FILTER (WHERE revoked = total)         AS fully_revoked,
+      round(avg(total), 1)                            AS avg_tokens_per_family,
+      max(total)                                      AS longest_chain
+    FROM (
+      SELECT
+        family_id,
+        count(*)                                      AS total,
+        count(*) FILTER (WHERE revoked_at IS NOT NULL) AS revoked
+      FROM refresh_tokens
+      WHERE created_at > now() - interval '48 hours'
+      GROUP BY family_id
+    ) chains
+  `);
+
+  return { byHour, families };
+}
+
+/** Prints the session report. Counts only; no account is named. */
+async function reportSessions(db) {
+  const { byHour, families } = await sessionShape(db);
+
+  if (byHour.length === 0) {
+    console.log('No sign-in activity recorded in the last 48 hours.');
+  } else {
+    console.log('What the audit log recorded, by the hour (UTC):\n');
+    let hour = null;
+    for (const row of byHour) {
+      if (row.hour !== hour) {
+        hour = row.hour;
+        console.log(`  ${hour}`);
+      }
+      console.log(
+        `     ${String(row.action).padEnd(26)} ${String(row.times).padStart(5)}  ` +
+          `(${row.accounts} account${Number(row.accounts) === 1 ? '' : 's'})`,
+      );
+    }
+  }
+
+  const chain = families[0];
+  if (chain) {
+    console.log('\nSession chains started in the last 48 hours:\n');
+    console.log(`  chains                     ${chain.families}`);
+    console.log(`  every token revoked        ${chain.fully_revoked}`);
+    console.log(`  renewals per chain (avg)   ${chain.avg_tokens_per_family}`);
+    console.log(`  longest chain              ${chain.longest_chain}`);
+    console.log(
+      '\n  A chain is one sign-in and the renewals that followed it. Many chains\n' +
+        '  with every token revoked, against few renewals each, is a session dying\n' +
+        '  early rather than a person signing out.',
+    );
+  }
+}
+
 /** Prints the content report, and says what it means for a student. */
 async function reportContent(db) {
   const units = await courseContent(db);
@@ -567,9 +650,15 @@ async function reportContent(db) {
 async function main() {
   const mode = process.argv[2];
 
-  if (mode !== 'check' && mode !== 'apply' && mode !== 'usernames' && mode !== 'content') {
+  if (
+    mode !== 'check' &&
+    mode !== 'apply' &&
+    mode !== 'usernames' &&
+    mode !== 'content' &&
+    mode !== 'sessions'
+  ) {
     console.error(
-      'Usage: DIRECT_URL=… node tooling/deploy/production-database.mjs <check|apply|usernames|content>',
+      'Usage: DIRECT_URL=… node tooling/deploy/production-database.mjs <check|apply|usernames|content|sessions>',
     );
     process.exit(2);
   }
@@ -595,7 +684,9 @@ async function main() {
           ? 'read-only username collision check'
           : mode === 'content'
             ? 'read-only course content report'
-            : 'read-only check'
+            : mode === 'sessions'
+              ? 'read-only session behaviour report'
+              : 'read-only check'
     }\n`,
   );
 
@@ -604,10 +695,11 @@ async function main() {
     needs none applied, which is the point: it is what tells you whether the
     case-insensitive migration is safe to apply at all.
   */
-  if (mode === 'content') {
+  if (mode === 'content' || mode === 'sessions') {
     const db = new PrismaClient({ datasourceUrl: url });
     try {
-      await reportContent(db);
+      if (mode === 'content') await reportContent(db);
+      else await reportSessions(db);
     } finally {
       await db.$disconnect();
     }
