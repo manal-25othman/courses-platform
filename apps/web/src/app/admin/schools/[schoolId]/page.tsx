@@ -1,6 +1,7 @@
 'use client';
 
 import { useParams, useRouter } from 'next/navigation';
+import Link from 'next/link';
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 import { api, ApiError, homeFor, Me, SchoolDetail, SchoolNeed } from '@/lib/api';
 import { AdminHeader } from '@/components/AdminShell';
@@ -189,6 +190,27 @@ export default function SchoolPage() {
                 </dl>
 
                 <Gaps school={school} />
+              </div>
+            </section>
+
+            <section className="panel">
+              <div className="panel-head">
+                <h2 className="panel-title">Who has been signing in</h2>
+                <span className="panel-note">Read-only</span>
+              </div>
+              <div className="panel-body">
+                <div className="schoolact-row">
+                  <p>
+                    Who is here now, who signed in today, and who never has — with a row per
+                    person and the times behind each one.
+                  </p>
+                  <Link
+                    className="button-link"
+                    href={`/admin/schools/${school.id}/sign-ins`}
+                  >
+                    Open the sign-in record
+                  </Link>
+                </div>
               </div>
             </section>
 

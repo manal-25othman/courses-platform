@@ -2,18 +2,24 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   Param,
   ParseUUIDPipe,
   Patch,
   Post,
+  Query,
+  StreamableFile,
 } from '@nestjs/common';
 import { UserRole, UserStatus } from '@prisma/client';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { CurrentUser as Actor } from '../auth/auth.types';
 import { AdminService } from './admin.service';
+import { SignInsService } from './sign-ins.service';
 import { CreatedSchool, PlatformOverview, SchoolDetail } from './admin.types';
+import { SignInReport, SignInTimes } from './sign-ins.types';
 import { CreateSchoolDto, RenameSchoolDto } from './dto/school.dto';
+import { SignInQueryDto } from './dto/sign-ins.dto';
 
 /**
  * The platform operator's own endpoints.
@@ -34,7 +40,10 @@ import { CreateSchoolDto, RenameSchoolDto } from './dto/school.dto';
 @Roles(UserRole.PLATFORM_ADMIN)
 @Controller('admin')
 export class AdminController {
-  constructor(private readonly admin: AdminService) {}
+  constructor(
+    private readonly admin: AdminService,
+    private readonly signIns: SignInsService,
+  ) {}
 
   /** How big the platform is, and one row per school. Aggregates only. */
   @Get('overview')
@@ -49,6 +58,57 @@ export class AdminController {
     @Param('schoolId', ParseUUIDPipe) schoolId: string,
   ): Promise<SchoolDetail> {
     return this.admin.school(actor, schoolId);
+  }
+
+  /**
+   * Who has been signing in to this school, and who has not.
+   *
+   * Read-only: it counts sign-ins already recorded and sessions already
+   * renewed, and writes nothing. The order of the two route declarations
+   * matters — the spreadsheet's path ends in a word, so it has to be
+   * declared before the path that reads a trailing segment as an id, or an
+   * export would be looked up as somebody's account.
+   */
+  @Get('schools/:schoolId/sign-ins')
+  async signInReport(
+    @CurrentUser() actor: Actor,
+    @Param('schoolId', ParseUUIDPipe) schoolId: string,
+    @Query() query: SignInQueryDto,
+  ): Promise<SignInReport> {
+    return this.signIns.report(actor, schoolId, query.period, query.search, query.sort);
+  }
+
+  /** The same table as a spreadsheet, for a reader who wants it in hand. */
+  @Get('schools/:schoolId/sign-ins/export')
+  @Header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+  @Header(
+    'Content-Disposition',
+    "attachment; filename=\"sign-ins.xlsx\"; filename*=UTF-8''%D8%B3%D8%AC%D9%84-%D8%A7%D9%84%D8%AF%D8%AE%D9%88%D9%84.xlsx",
+  )
+  async signInExport(
+    @CurrentUser() actor: Actor,
+    @Param('schoolId', ParseUUIDPipe) schoolId: string,
+    @Query() query: SignInQueryDto,
+  ): Promise<StreamableFile> {
+    const file = await this.signIns.workbook(
+      actor,
+      schoolId,
+      query.period,
+      query.search,
+      query.sort,
+    );
+
+    return new StreamableFile(file);
+  }
+
+  /** One person's sign-in times, opened from her name in the table. */
+  @Get('schools/:schoolId/sign-ins/:userId')
+  async signInTimes(
+    @CurrentUser() actor: Actor,
+    @Param('schoolId', ParseUUIDPipe) schoolId: string,
+    @Param('userId', ParseUUIDPipe) userId: string,
+  ): Promise<SignInTimes> {
+    return this.signIns.times(actor, schoolId, userId);
   }
 
   /**

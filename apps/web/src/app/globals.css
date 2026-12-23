@@ -4103,3 +4103,28 @@ body:has(.world) { background: #F2EDFF; }
 @media (max-width: 47.9375rem) {
   .signin-by { max-width: none; font-size: .75rem; }
 }
+
+/* --- The platform operator's sign-in record ------------------------------- */
+/* A word under each of the three figures saying what it counts: "here now"
+   and "signed in today" mean different things, and a number with no unit is a
+   number a reader has to guess at. */
+.totals dd.signin-note {
+  font-family: var(--font-body); font-variation-settings: normal;
+  font-size: var(--fs-small); font-weight: 500; color: var(--ink-3);
+  line-height: 1.3; margin-top: var(--s1);
+}
+
+/* One person's sign-in times. Plain moments in a column, tabular so the hours
+   line up and a reader can see at a glance whether nine sign-ins were nine
+   days or one afternoon. */
+.signin-times {
+  list-style: none; margin: 0; padding: 0;
+  display: grid; gap: var(--s1);
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  font-variant-numeric: tabular-nums; font-size: var(--fs-small);
+}
+.signin-times li { color: var(--ink-2); }
+
+/* The girls who are here right now, marked on the row rather than only in a
+   column, so a reader scanning the table sees them without reading across. */
+.class-table tr[data-active='yes'] > th { box-shadow: inset 3px 0 0 var(--brand); }

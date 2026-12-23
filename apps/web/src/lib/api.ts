@@ -311,6 +311,51 @@ export interface SchoolDetail extends SchoolOverview {
   signInAllowed: boolean;
 }
 
+/** How far back the sign-in table looks. The figures above it never move. */
+export type SignInPeriod = 'today' | '7d' | '30d' | 'all';
+
+/** Which column the sign-in table is ordered by. */
+export type SignInSort = 'name' | 'signIns' | 'failed' | 'activeDays' | 'lastSeen';
+
+export interface SignInRow {
+  userId: string;
+  name: string;
+  username: string;
+  kind: 'STUDENT' | 'TEACHER';
+  grade: string | null;
+  /** Times she entered her username and password. Not times she opened it. */
+  signIns: number;
+  failedAttempts: number;
+  activeDays: number;
+  lastSeenAt: string | null;
+  activeNow: boolean;
+  neverSignedIn: boolean;
+}
+
+export interface SignInReport {
+  schoolId: string;
+  schoolName: string;
+  period: SignInPeriod;
+  since: string | null;
+  summary: {
+    activeNow: number;
+    signedInToday: number;
+    neverSignedIn: number;
+    people: number;
+    readAt: string;
+  };
+  rows: SignInRow[];
+}
+
+export interface SignInTimes {
+  userId: string;
+  name: string;
+  username: string;
+  signedInAt: string[];
+  failures: { at: string; reason: string | null }[];
+  truncated: boolean;
+}
+
 /**
  * A school that has just been made, with the way in.
  *
