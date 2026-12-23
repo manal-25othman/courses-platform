@@ -51,6 +51,58 @@ type ProgressWeights = Record<string, number>;
  */
 const STUDENT_SECTION_COMPONENT = 'grammar';
 
+/**
+ * Everything one unit's progress is worked out from, as rows rather than
+ * queries.
+ *
+ * It exists so the same counting can be done for one unit or for a whole
+ * course without asking the database a different number of times. Each field
+ * is what a query used to return on its own; `gatherProgress` fills them in
+ * for every unit at once, and nothing below it knows how many units were
+ * asked for.
+ */
+interface UnitFacts {
+  countsTowardCompletion: boolean;
+  vocabTotal: number;
+  vocabLearned: number;
+  grammarTotal: number;
+  grammarViewed: number;
+  /** Published activity questions, whether or not anybody has flagged them. */
+  activityQuestions: number;
+  /** Of those, the ones a test may draw on: published and not flagged. */
+  settledActivity: number;
+  /** Test questions of the unit's own, published and not flagged. */
+  settledAssessment: number;
+  /** Submitted activity attempts, oldest first. */
+  activityAttempts: { scorePercent: number | null }[];
+  /** Submitted test attempts, oldest first. */
+  assessmentAttempts: { scorePercent: number | null; passed: boolean | null }[];
+}
+
+/**
+ * A unit nothing is known about.
+ *
+ * Reached when a unit asked for is not there to be read — row-level security
+ * refusing another school's unit looks exactly like this — and the answer it
+ * produces is the one an empty unit has always produced: every part empty,
+ * nothing done. `countsTowardCompletion` starts true because that is what the
+ * column defaults to and what the old reading of a missing row assumed.
+ */
+function emptyFacts(): UnitFacts {
+  return {
+    countsTowardCompletion: true,
+    vocabTotal: 0,
+    vocabLearned: 0,
+    grammarTotal: 0,
+    grammarViewed: 0,
+    activityQuestions: 0,
+    settledActivity: 0,
+    settledAssessment: 0,
+    activityAttempts: [],
+    assessmentAttempts: [],
+  };
+}
+
 /** A file the teacher attached to a word. */
 interface WordMedia {
   url: string;
@@ -203,29 +255,36 @@ export class LearningService {
     // back together.
     await this.settings.prime([[], ...units.map((unit) => this.scopes(unit.id))]);
 
-    // One unit at a time, each in its own transaction.
+    // Every unit's progress, in one transaction and seven queries.
     //
-    // What took this screen down was eight transactions at once, not eight
-    // transactions: every girl's page fanned out across the pool until the
-    // pool had nothing left to give. Gathering them into a single transaction
-    // fixed that and bought a second cliff — a unit's progress is around a
-    // dozen queries, and seven units of them ran past the interactive
-    // transaction's own limit, which is the same 500 by another road
-    // (measured against the live database, 2026-12-22).
+    // It was a transaction a unit before, which was itself the fix for a
+    // worse shape: eight transactions at once, every girl's page fanning out
+    // across the pool until the pool had nothing left to give. One at a time
+    // held the pool, but it did not make the work smaller — around fourteen
+    // queries a unit, so a five-unit course cost seventy and the screen took
+    // what it took. A class opening it together was more than the free plan's
+    // tenth of a processor could answer, and the girls got errors (client,
+    // 2026-12-23).
     //
-    // Sequential, one transaction each, has neither cliff: one connection in
-    // hand at a time however long her course grows, and each transaction
-    // holding only the work of one unit.
-    const rows = [];
-    for (const unit of units) {
-      rows.push({
-        id: unit.id,
-        title: unit.title,
-        description: unit.description,
-        orderIndex: unit.orderIndex,
-        progress: await this.unitProgress(actor, unit.id),
-      });
-    }
+    // None of those queries needed asking one unit at a time: each was the
+    // same question with a different unit in it. Asked once for all of them,
+    // the screen costs what one unit used to, and stays there as the course
+    // grows.
+    const progress = await this.prisma.forStudent(schoolId, actor.userId, (tx) =>
+      this.progressForUnits(
+        tx,
+        actor,
+        units.map((unit) => unit.id),
+      ),
+    );
+
+    const rows = units.map((unit) => ({
+      id: unit.id,
+      title: unit.title,
+      description: unit.description,
+      orderIndex: unit.orderIndex,
+      progress: progress.get(unit.id) as UnitProgress,
+    }));
 
     // The trail opens one stop at a time: a unit that counts waits for the
     // counting unit before it (client, 2026-12-21). It is worked out here,
@@ -568,11 +627,43 @@ export class LearningService {
       ? await tx.sectionProgress.count({ where: { studentId, sectionId: { in: grammarIds } } })
       : 0;
 
+    return this.locksOf(true, {
+      vocabTotal: vocabIds.length,
+      vocabLearned: learned,
+      grammarTotal: grammarIds.length,
+      grammarViewed: viewed,
+    });
+  }
+
+  /**
+   * The same two gates, from rows already counted.
+   *
+   * Which is the point of its being here: the screens that gather a whole
+   * course at once reach this with counts in hand, the screens that want one
+   * unit reach it after the two small queries above, and neither can drift
+   * from the other because the rule itself is written once.
+   */
+  private locksOf(
+    enabled: boolean,
+    counts: { vocabTotal: number; vocabLearned: number; grammarTotal: number; grammarViewed: number },
+  ): SequentialLocks {
+    if (!enabled) return { enabled: false, vocabularyDone: true, grammarDone: true };
+
     return {
       enabled: true,
-      vocabularyDone: vocabIds.length === 0 || learned >= vocabIds.length,
-      grammarDone: grammarIds.length === 0 || viewed >= grammarIds.length,
+      vocabularyDone: counts.vocabTotal === 0 || counts.vocabLearned >= counts.vocabTotal,
+      grammarDone: counts.grammarTotal === 0 || counts.grammarViewed >= counts.grammarTotal,
     };
+  }
+
+  /** The gates for a unit whose rows have already been gathered. */
+  private async locksFrom(unitId: string, facts: UnitFacts): Promise<SequentialLocks> {
+    const enabled = await this.settings.resolve<boolean>(
+      SETTING_KEYS.LEARNING_SEQUENTIAL_UNLOCK,
+      this.scopes(unitId),
+    );
+
+    return this.locksOf(enabled !== false, facts);
   }
 
   /**
@@ -608,6 +699,44 @@ export class LearningService {
     known?: SequentialLocks,
   ): Promise<AssessmentState> {
     const locks = known ?? (await this.sequentialLocks(tx, studentId, unitId));
+
+    const pool = await this.assessmentPool(tx, unitId);
+
+    const attempts = await tx.activityAttempt.findMany({
+      where: {
+        studentId,
+        unitId,
+        purpose: QuestionPurpose.ASSESSMENT,
+        status: AttemptStatus.SUBMITTED,
+      },
+      orderBy: { submittedAt: 'asc' },
+      select: { scorePercent: true, passed: true },
+    });
+
+    return this.assessmentOf(unitId, pool.count, attempts, locks);
+  }
+
+  /** The same, for a unit whose rows have already been gathered. */
+  private async assessmentFrom(
+    unitId: string,
+    facts: UnitFacts,
+    locks: SequentialLocks,
+  ): Promise<AssessmentState> {
+    // The pool's rule, obeyed rather than restated: a unit with test
+    // questions of its own is tested on those, and one with none falls back
+    // to the practice questions a teacher has settled. See assessment-pool.ts.
+    const count = facts.settledAssessment > 0 ? facts.settledAssessment : facts.settledActivity;
+
+    return this.assessmentOf(unitId, count, facts.assessmentAttempts, locks);
+  }
+
+  /** How the test stands, from the pool's size and her attempts at it. */
+  private async assessmentOf(
+    unitId: string,
+    available: number,
+    attempts: { scorePercent: number | null; passed: boolean | null }[],
+    locks: SequentialLocks,
+  ): Promise<AssessmentState> {
     const [passMark, savedAttempts, openUntil, resultPolicy] = await Promise.all([
       this.settings.resolve<number>(SETTING_KEYS.ASSESSMENT_PASSING_SCORE, this.scopes(unitId)),
       this.settings.resolve<number | null>(
@@ -626,25 +755,6 @@ export class LearningService {
     const maxAttempts = allowed.limit;
 
     const passMarkPercent = passMark ?? 100;
-
-    const pool = await this.assessmentPool(tx, unitId);
-
-    // The pool counted itself when it decided which questions a test draws
-    // from, so this does not count them a second time.
-    const available = pool.count;
-
-    const [attempts] = await Promise.all([
-      tx.activityAttempt.findMany({
-        where: {
-          studentId,
-          unitId,
-          purpose: QuestionPurpose.ASSESSMENT,
-          status: AttemptStatus.SUBMITTED,
-        },
-        orderBy: { submittedAt: 'asc' },
-        select: { scorePercent: true, passed: true },
-      }),
-    ]);
 
     // What an attempt will actually ask: the configured number, or the whole
     // pool where it holds fewer. Reporting the pool size instead would promise
@@ -1351,6 +1461,170 @@ export class LearningService {
     actor: CurrentUser,
     unitId: string,
   ): Promise<UnitProgress> {
+    const facts = await this.gatherProgress(tx, actor.userId, [unitId]);
+    return this.progressFrom(unitId, facts.get(unitId) ?? emptyFacts());
+  }
+
+  /**
+   * The same, for every unit at once.
+   *
+   * A girl's home screen and her teacher's class screen both want this for a
+   * whole course, and both used to ask unit by unit: around fourteen queries
+   * each, so five units cost seventy and a class of twenty cost fourteen
+   * hundred for one screen. The questions do not need asking one unit at a
+   * time — every one of them is the same question with a different unit in it
+   * — so they are asked once for all of them and sorted out here. Seven
+   * queries, whatever the course's length.
+   *
+   * Nothing about the answer changes: the counting below is the counting that
+   * was always done, reading the same rows.
+   */
+  async progressForUnits(
+    tx: TenantClient,
+    actor: CurrentUser,
+    unitIds: string[],
+  ): Promise<Map<string, UnitProgress>> {
+    const facts = await this.gatherProgress(tx, actor.userId, unitIds);
+
+    const out = new Map<string, UnitProgress>();
+    for (const unitId of unitIds) {
+      out.set(unitId, await this.progressFrom(unitId, facts.get(unitId) ?? emptyFacts()));
+    }
+    return out;
+  }
+
+  /**
+   * Everything the progress of these units is worked out from, in seven
+   * queries however many units are asked for.
+   *
+   * Each query is the per-unit one with `in` where it had a single id, and
+   * the rows are put back under the unit they belong to here. The two that
+   * are about the girl rather than the unit — which words she has learned,
+   * which sections she has opened — are asked across every id at once and
+   * matched back the same way.
+   */
+  private async gatherProgress(
+    tx: TenantClient,
+    studentId: string,
+    unitIds: string[],
+  ): Promise<Map<string, UnitFacts>> {
+    const facts = new Map<string, UnitFacts>();
+    if (unitIds.length === 0) return facts;
+
+    const [units, vocabulary, sections, questions, attempts] = await Promise.all([
+      tx.unit.findMany({
+        where: { id: { in: unitIds } },
+        select: { id: true, countsTowardCompletion: true },
+      }),
+      tx.vocabularyItem.findMany({
+        where: { unitId: { in: unitIds }, status: ContentStatus.PUBLISHED },
+        select: { id: true, unitId: true },
+      }),
+      tx.unitSection.findMany({
+        where: { unitId: { in: unitIds }, status: ContentStatus.PUBLISHED },
+        select: { id: true, unitId: true, type: { select: { progressComponent: true } } },
+      }),
+      // Published questions of both purposes, with the flag that decides
+      // whether a test may draw on them. Counting in three different ways
+      // here is what lets one query stand in for the activity's count and
+      // both halves of the assessment pool; see assessment-pool.ts for the
+      // rule, which this does not restate but obeys.
+      tx.question.findMany({
+        where: { unitId: { in: unitIds }, status: ContentStatus.PUBLISHED },
+        select: { unitId: true, purpose: true, needsReview: true },
+      }),
+      // Both purposes in one ask, in the order they were submitted. The
+      // activity's own query never ordered these, and the "latest attempt"
+      // result policy reads the last of them — so this makes an answer that
+      // was at the database's discretion the one the policy actually names.
+      tx.activityAttempt.findMany({
+        where: {
+          studentId,
+          unitId: { in: unitIds },
+          status: AttemptStatus.SUBMITTED,
+          purpose: { in: [QuestionPurpose.ACTIVITY, QuestionPurpose.ASSESSMENT] },
+        },
+        orderBy: { submittedAt: 'asc' },
+        select: { unitId: true, purpose: true, scorePercent: true, passed: true },
+      }),
+    ]);
+
+    const vocabIds = vocabulary.map((v) => v.id);
+    const grammarIds = sections
+      .filter((s) => s.type.progressComponent === STUDENT_SECTION_COMPONENT)
+      .map((s) => s.id);
+
+    const [learned, viewed] = await Promise.all([
+      vocabIds.length
+        ? tx.vocabularyProgress.findMany({
+            where: { studentId, itemId: { in: vocabIds }, learnedAt: { not: null } },
+            select: { itemId: true },
+          })
+        : Promise.resolve([] as { itemId: string }[]),
+      grammarIds.length
+        ? tx.sectionProgress.findMany({
+            where: { studentId, sectionId: { in: grammarIds } },
+            select: { sectionId: true },
+          })
+        : Promise.resolve([] as { sectionId: string }[]),
+    ]);
+
+    const learnedIds = new Set(learned.map((row) => row.itemId));
+    const viewedIds = new Set(viewed.map((row) => row.sectionId));
+
+    for (const unitId of unitIds) facts.set(unitId, emptyFacts());
+
+    const at = (unitId: string): UnitFacts | undefined => facts.get(unitId);
+
+    for (const unit of units) {
+      const f = at(unit.id);
+      if (f) f.countsTowardCompletion = unit.countsTowardCompletion;
+    }
+
+    for (const item of vocabulary) {
+      const f = at(item.unitId);
+      if (!f) continue;
+      f.vocabTotal += 1;
+      if (learnedIds.has(item.id)) f.vocabLearned += 1;
+    }
+
+    for (const section of sections) {
+      if (section.type.progressComponent !== STUDENT_SECTION_COMPONENT) continue;
+      const f = at(section.unitId);
+      if (!f) continue;
+      f.grammarTotal += 1;
+      if (viewedIds.has(section.id)) f.grammarViewed += 1;
+    }
+
+    for (const question of questions) {
+      const f = at(question.unitId);
+      if (!f) continue;
+      if (question.purpose === QuestionPurpose.ACTIVITY) {
+        f.activityQuestions += 1;
+        if (!question.needsReview) f.settledActivity += 1;
+      } else if (question.purpose === QuestionPurpose.ASSESSMENT && !question.needsReview) {
+        f.settledAssessment += 1;
+      }
+    }
+
+    for (const attempt of attempts) {
+      const f = at(attempt.unitId);
+      if (!f) continue;
+      if (attempt.purpose === QuestionPurpose.ACTIVITY) {
+        f.activityAttempts.push({ scorePercent: attempt.scorePercent });
+      } else {
+        f.assessmentAttempts.push({
+          scorePercent: attempt.scorePercent,
+          passed: attempt.passed,
+        });
+      }
+    }
+
+    return facts;
+  }
+
+  /** The progress of one unit, from rows already in hand. */
+  private async progressFrom(unitId: string, facts: UnitFacts): Promise<UnitProgress> {
     const [weights, resultPolicy, emptyCountsAsComplete, required] = await Promise.all([
       this.settings.resolve<ProgressWeights>(SETTING_KEYS.PROGRESS_WEIGHTS, this.scopes(unitId)),
       this.settings.resolve<string>(SETTING_KEYS.ASSESSMENT_RESULT_POLICY, this.scopes(unitId)),
@@ -1366,63 +1640,14 @@ export class LearningService {
     const assessmentRequired = required !== false;
 
     {
-      const [unit, vocabulary, sections, questionCount, attempts, locks] =
-        await Promise.all([
-          tx.unit.findUnique({
-            where: { id: unitId },
-            select: { countsTowardCompletion: true },
-          }),
-          tx.vocabularyItem.findMany({
-            where: { unitId, status: ContentStatus.PUBLISHED },
-            select: { id: true },
-          }),
-          tx.unitSection.findMany({
-            where: { unitId, status: ContentStatus.PUBLISHED },
-            select: { id: true, type: { select: { progressComponent: true } } },
-          }),
-          tx.question.count({
-            where: {
-              unitId,
-              status: ContentStatus.PUBLISHED,
-              purpose: QuestionPurpose.ACTIVITY,
-            },
-          }),
-          tx.activityAttempt.findMany({
-            where: {
-              studentId: actor.userId,
-              unitId,
-              purpose: QuestionPurpose.ACTIVITY,
-              status: AttemptStatus.SUBMITTED,
-            },
-            select: { scorePercent: true },
-          }),
-          this.sequentialLocks(tx, actor.userId, unitId),
-        ]);
-
       // Worked out once here and handed to the assessment, rather than let it
       // count the same rows again: this runs per student per unit on the
       // teacher's class screen, where the extra queries were what exhausted
       // the connection pool once already.
-      const assessment = await this.assessmentState(tx, actor.userId, unitId, locks);
+      const locks = await this.locksFrom(unitId, facts);
+      const assessment = await this.assessmentFrom(unitId, facts, locks);
 
-      const vocabIds = vocabulary.map((v) => v.id);
-      const learned = vocabIds.length
-        ? await tx.vocabularyProgress.count({
-            where: { studentId: actor.userId, itemId: { in: vocabIds }, learnedAt: { not: null } },
-          })
-        : 0;
-
-      // Which sections count is a property of the section type, held as data.
-      const grammarSections = sections.filter(
-        (s) => s.type.progressComponent === STUDENT_SECTION_COMPONENT,
-      );
-      const grammarIds = grammarSections.map((s) => s.id);
-      const grammarViewed = grammarIds.length
-        ? await tx.sectionProgress.count({
-            where: { studentId: actor.userId, sectionId: { in: grammarIds } },
-          })
-        : 0;
-
+      const attempts = facts.activityAttempts;
       const scores = attempts
         .map((a) => a.scorePercent)
         .filter((s): s is number => typeof s === 'number');
@@ -1437,12 +1662,12 @@ export class LearningService {
 
       const emptyIsDone = emptyCountsAsComplete === true;
 
-      const vocabProgress = this.component(vocabIds.length, learned, emptyIsDone);
-      const grammarProgress = this.component(grammarIds.length, grammarViewed, emptyIsDone);
+      const vocabProgress = this.component(facts.vocabTotal, facts.vocabLearned, emptyIsDone);
+      const grammarProgress = this.component(facts.grammarTotal, facts.grammarViewed, emptyIsDone);
       // An activity counts as done once she has finished it at least once.
       // Retries are unlimited and improve the score, not the completion.
       const activityProgress = this.component(
-        questionCount > 0 ? 1 : 0,
+        facts.activityQuestions > 0 ? 1 : 0,
         bestScorePercent === null ? 0 : 1,
         emptyIsDone,
       );
@@ -1509,7 +1734,7 @@ export class LearningService {
         // Welcome and Grammar Review are preliminary and revision material
         // (client, 2026-08-31). Her progress through them is still worked out
         // and shown; it simply does not count towards the course.
-        countsTowardCompletion: unit?.countsTowardCompletion ?? true,
+        countsTowardCompletion: facts.countsTowardCompletion,
         overallPercent,
         notCounted,
         missingContent,

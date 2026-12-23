@@ -3,7 +3,7 @@ import { AttemptStatus, ContentStatus, Prisma, UserRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { LearningService } from '../learning/learning.service';
 import { CurrentUser } from '../auth/auth.types';
-import { QuestionSnapshot } from '../learning/learning.types';
+import { QuestionSnapshot, UnitProgress } from '../learning/learning.types';
 
 /**
  * What the teacher sees about how her class is getting on.
@@ -107,15 +107,21 @@ export class ProgressService {
     for (const student of students) {
       const asStudent = this.asStudent(actor, student.id);
 
+      // Her whole course in one go. It was unit by unit, around fourteen
+      // queries each, which on a class of twenty was well over a thousand
+      // queries for one screen — enough to make the screen fail outright
+      // (client, 2026-12-23). The answer is the same; it is asked for once.
       const perUnit = await this.prisma.forSchool(schoolId, async (tx) => {
-        const results = [];
-        for (const unit of units) {
-          results.push({
-            title: unit.title,
-            ...(await this.learning.progressWithin(tx, asStudent, unit.id)),
-          });
-        }
-        return results;
+        const progress = await this.learning.progressForUnits(
+          tx,
+          asStudent,
+          units.map((unit) => unit.id),
+        );
+
+        return units.map((unit) => ({
+          title: unit.title,
+          ...(progress.get(unit.id) as UnitProgress),
+        }));
       });
 
       rows.push({

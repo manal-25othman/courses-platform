@@ -83,13 +83,24 @@ function serviceOver(tables: Tables, overrides: Record<string, unknown> = {}) {
     unit: {
       findFirst: async ({ where }: { where: { status?: ContentStatus } }) =>
         where.status === ContentStatus.PUBLISHED ? { id: 'u1', title: 'Unit', status: where.status } : null,
-      findMany: async () => [{ id: 'u1', title: 'Unit', orderIndex: 0, description: null }],
+      findMany: async () => [
+        {
+          id: 'u1',
+          title: 'Unit',
+          orderIndex: 0,
+          description: null,
+          countsTowardCompletion: tables.countsTowardCompletion ?? true,
+        },
+      ],
       findUnique: async () => ({
         countsTowardCompletion: tables.countsTowardCompletion ?? true,
       }),
     },
     vocabularyItem: {
-      findMany: async () => tables.vocabularyItem ?? [],
+      // A word carries its unit now that they are asked for across units at
+      // once. These fixtures are all one unit, so one is filled in.
+      findMany: async () =>
+        (tables.vocabularyItem ?? []).map((v) => ({ ...v, unitId: v.unitId ?? 'u1' })),
       findFirst: async ({ where }: { where: { id: string; status?: ContentStatus } }) => {
         const found = (tables.vocabularyItem ?? []).find(
           (v) => v.id === where.id && v.status === ContentStatus.PUBLISHED,
@@ -99,7 +110,8 @@ function serviceOver(tables: Tables, overrides: Record<string, unknown> = {}) {
       },
     },
     vocabularyProgress: {
-      findMany: async () => vocabProgress,
+      findMany: async ({ where }: { where?: { learnedAt?: unknown } } = {}) =>
+        vocabProgress.filter((p) => (where?.learnedAt ? p.learnedAt !== null : true)),
       findFirst: async ({ where }: { where: { itemId: string } }) =>
         vocabProgress.find((p) => p.itemId === where.itemId) ?? null,
       count: async ({ where }: { where: { learnedAt?: unknown } }) =>
@@ -116,7 +128,8 @@ function serviceOver(tables: Tables, overrides: Record<string, unknown> = {}) {
       },
     },
     unitSection: {
-      findMany: async () => tables.unitSection ?? [],
+      findMany: async () =>
+        (tables.unitSection ?? []).map((s) => ({ ...s, unitId: s.unitId ?? 'u1' })),
       // `markSectionViewed` looks the section up before recording it, and the
       // sequence check reads its unit from what comes back.
       findFirst: async ({ where }: { where?: { id?: string } } = {}) =>
@@ -135,10 +148,30 @@ function serviceOver(tables: Tables, overrides: Record<string, unknown> = {}) {
         where.purpose === QuestionPurpose.ASSESSMENT
           ? (tables.assessmentQuestions ?? 0)
           : (tables.questions ?? 0),
-      // Rows, for the tests that start an attempt rather than only read what
-      // the screen would say about one.
-      findMany: async () =>
-        Array.from({ length: tables.drawn ?? 0 }, (_, i) => ({
+      // Two callers, told apart by how they ask. Gathering a course's
+      // progress asks for many units at once and wants only what each
+      // question is; starting an attempt asks for one unit and wants the
+      // question itself.
+      findMany: async ({ where }: { where?: { unitId?: unknown } } = {}) => {
+        const acrossUnits =
+          typeof where?.unitId === 'object' && where?.unitId !== null && 'in' in where.unitId;
+
+        if (acrossUnits) {
+          return [
+            ...Array.from({ length: tables.questions ?? 0 }, () => ({
+              unitId: 'u1',
+              purpose: QuestionPurpose.ACTIVITY,
+              needsReview: false,
+            })),
+            ...Array.from({ length: tables.assessmentQuestions ?? 0 }, () => ({
+              unitId: 'u1',
+              purpose: QuestionPurpose.ASSESSMENT,
+              needsReview: false,
+            })),
+          ];
+        }
+
+        return Array.from({ length: tables.drawn ?? 0 }, (_, i) => ({
           id: `q${i + 1}`,
           typeKey: 'true_false',
           prompt: `Question ${i + 1}`,
@@ -146,13 +179,35 @@ function serviceOver(tables: Tables, overrides: Record<string, unknown> = {}) {
           answerKey: { correct: true },
           points: 1,
           media: [],
-        })),
+        }));
+      },
     },
     activityAttempt: {
-      findMany: async ({ where }: { where: { purpose?: QuestionPurpose } }) =>
-        where.purpose === QuestionPurpose.ASSESSMENT
+      // Gathering a course's progress asks for both purposes at once and
+      // reads the purpose off each row; everything else asks for one.
+      findMany: async ({ where }: { where: { purpose?: unknown } }) => {
+        const both =
+          typeof where.purpose === 'object' && where.purpose !== null && 'in' in where.purpose;
+
+        if (both) {
+          return [
+            ...(tables.attempts ?? []).map((a) => ({
+              ...a,
+              unitId: 'u1',
+              purpose: QuestionPurpose.ACTIVITY,
+            })),
+            ...(tables.assessmentAttempts ?? []).map((a) => ({
+              ...a,
+              unitId: 'u1',
+              purpose: QuestionPurpose.ASSESSMENT,
+            })),
+          ];
+        }
+
+        return where.purpose === QuestionPurpose.ASSESSMENT
           ? (tables.assessmentAttempts ?? [])
-          : (tables.attempts ?? []),
+          : (tables.attempts ?? []);
+      },
       findFirst: async () => null,
       count: async () => (tables.attempts ?? []).length,
       create: async ({ data }: { data: Record<string, unknown> }) => ({ id: 'a1', ...data }),
@@ -1289,15 +1344,20 @@ describe('assessment question pool', () => {
 /**
  * The shape of the student's own screen, rather than what it says.
  *
- * Her screen failed twice over one course. First it opened a transaction per
- * unit and ran them all at once, so every girl's page fanned out across the
- * pool until nothing was left to give. Gathering them into a single
- * transaction fixed that and found the next cliff: a unit's progress is
- * around a dozen queries, and seven units of them ran past the interactive
- * transaction's own limit — the same 500 by another road.
+ * Her screen has failed three times over one course, each failure the cure
+ * for the one before. A transaction per unit, run all at once, fanned every
+ * girl's page across the pool until nothing was left to give. One at a time
+ * held the pool but ran a dozen queries a unit, and seven units of them went
+ * past the interactive transaction's own limit. Making the transaction wrap
+ * the whole course would have been the first failure again — unless the work
+ * inside it got smaller, which is what changed: the queries are asked once
+ * for every unit together.
  *
- * So the count is not what matters. What matters is that two are never open
- * at once, and that no single one carries the whole course.
+ * So two things are guarded here. Two transactions are never open at once,
+ * which is what the pool feels. And the number of queries does not grow with
+ * the course, which is what everything else feels: the transaction's time
+ * limit, the database's patience, and a free plan's tenth of a processor
+ * with twenty girls on it.
  */
 describe('LearningService listUnits holds one connection at a time', () => {
   function serviceOverUnits(count: number) {
@@ -1326,27 +1386,31 @@ describe('LearningService listUnits holds one connection at a time', () => {
     };
 
     // `open` is how many are open at this instant and `peak` the most that
-    // were ever open together, which is the number the pool feels. `widest`
-    // is the most units any one transaction covered, which is the number the
-    // transaction's own time limit feels.
-    const opened = { transactions: 0, open: 0, peak: 0, widest: 0 };
-    let unitsInThis = 0;
+    // were ever open together, which is the number the pool feels.
+    // `queries` is every question actually put to the database.
+    const opened = { transactions: 0, open: 0, peak: 0, queries: 0 };
+
+    // Counted at the fake itself, so nothing has to be told which calls are
+    // queries: every method on every table is one.
+    for (const table of Object.values(tx) as Record<string, unknown>[]) {
+      for (const [name, method] of Object.entries(table)) {
+        const call = method as (...args: unknown[]) => Promise<unknown>;
+        table[name] = async (...args: unknown[]) => {
+          opened.queries += 1;
+          return call(...args);
+        };
+      }
+    }
 
     const run = async <T>(work: (t: typeof tx) => Promise<T>): Promise<T> => {
       opened.transactions += 1;
       opened.open += 1;
       opened.peak = Math.max(opened.peak, opened.open);
-      unitsInThis = 0;
       try {
         return await work(tx);
       } finally {
-        opened.widest = Math.max(opened.widest, unitsInThis);
         opened.open -= 1;
       }
-    };
-
-    const countUnit = () => {
-      unitsInThis += 1;
     };
 
     const prisma = {
@@ -1354,13 +1418,6 @@ describe('LearningService listUnits holds one connection at a time', () => {
       forStudent: <T>(_school: string, _user: string, work: (t: typeof tx) => Promise<T>) =>
         run(work),
     } as unknown as PrismaService;
-
-    // Every unit whose progress is read inside a transaction counts towards
-    // how wide that transaction is.
-    tx.unit.findUnique = async () => {
-      countUnit();
-      return { countsTowardCompletion: true };
-    };
 
     return {
       service: new LearningService(prisma, settingsWith(), new QuestionEngineService()),
@@ -1385,22 +1442,28 @@ describe('LearningService listUnits holds one connection at a time', () => {
     expect(opened.peak).toBe(1);
   });
 
-  it('never puts the whole course inside one transaction', async () => {
-    const { service, opened } = serviceOverUnits(7);
+  it('asks no more of the database for eighteen units than for one', async () => {
+    const one = serviceOverUnits(1);
+    const many = serviceOverUnits(18);
 
-    await service.listUnits(student);
+    await one.service.listUnits(student);
+    await many.service.listUnits(student);
 
-    // One unit's worth of queries per transaction. Seven units in one is the
-    // shape that ran past the five-second limit on the live database.
-    expect(opened.widest).toBe(1);
+    // The whole point. Every query this screen makes is the same question
+    // with a different unit in it, so asking for eighteen costs what asking
+    // for one costs -- and a class opening the screen together is work the
+    // server can actually do.
+    expect(many.opened.queries).toBe(one.opened.queries);
   });
 
-  it('and keeps that true as the course grows', async () => {
+  it('reads the whole course in a handful of queries', async () => {
     const { service, opened } = serviceOverUnits(18);
 
     await service.listUnits(student);
 
-    expect(opened.widest).toBe(1);
+    // Named rather than left to the comparison above, so that a change which
+    // makes every course equally expensive cannot pass quietly.
+    expect(opened.queries).toBeLessThanOrEqual(10);
   });
 
   it('keeps the units in the order the course sets', async () => {
@@ -1441,6 +1504,10 @@ function trailOver(
   /** One word per unit, named after it so a count can tell them apart. */
   const wordOf = (unitId: string) => `${unitId}-w1`;
 
+  /** Which units a query is about: one by id, or several at once. */
+  const unitsAsked = (asked: string | { in: string[] }): string[] =>
+    typeof asked === 'string' ? [asked] : asked.in;
+
   const tx = {
     unit: {
       findFirst: async ({
@@ -1467,21 +1534,26 @@ function trailOver(
         rows.find((row) => row.id === where.id) ?? null,
     },
     vocabularyItem: {
-      findMany: async ({ where }: { where: { unitId: string } }) => [
-        {
-          id: wordOf(where.unitId),
+      // One word per unit, for whichever units are asked about — one by id,
+      // or a whole course at once.
+      findMany: async ({ where }: { where: { unitId: string | { in: string[] } } }) =>
+        unitsAsked(where.unitId).map((unitId) => ({
+          id: wordOf(unitId),
+          unitId,
           status: ContentStatus.PUBLISHED,
           wordEn: 'word',
           meaningAr: 'كلمة',
           // `getUnit` looks here for a teacher's recording.
           media: [],
-        },
-      ],
+        })),
       findFirst: async () => null,
     },
     vocabularyProgress: {
-      findMany: async () => [],
       // The words of a finished unit are learned; everything else is not.
+      findMany: async ({ where }: { where?: { itemId?: { in: string[] } } } = {}) =>
+        (where?.itemId?.in ?? [])
+          .filter((id) => finished.some((unitId) => id === wordOf(unitId)))
+          .map((itemId) => ({ itemId, learnedAt: new Date() })),
       count: async ({ where }: { where: { itemId: { in: string[] } } }) =>
         where.itemId.in.filter((id) => finished.some((unitId) => id === wordOf(unitId))).length,
     },
@@ -1492,7 +1564,16 @@ function trailOver(
       // empty, so the only work in it is the word and the test.
       count: async ({ where }: { where: { unitId: string; purpose: QuestionPurpose } }) =>
         where.purpose === QuestionPurpose.ASSESSMENT && withTest.includes(where.unitId) ? 1 : 0,
-      findMany: async () => [],
+      findMany: async ({ where }: { where?: { unitId?: string | { in: string[] } } } = {}) =>
+        where?.unitId === undefined
+          ? []
+          : unitsAsked(where.unitId)
+              .filter((unitId) => withTest.includes(unitId))
+              .map((unitId) => ({
+                unitId,
+                purpose: QuestionPurpose.ASSESSMENT,
+                needsReview: false,
+              })),
     },
     activityAttempt: {
       findMany: async () => [],
