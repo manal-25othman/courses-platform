@@ -508,7 +508,7 @@ function AttemptsEditor({
           id="tries"
           type="number"
           min={1}
-          max={20}
+          max={100}
           value={limit}
           placeholder="No limit"
           onChange={(event) => setLimit(event.target.value)}

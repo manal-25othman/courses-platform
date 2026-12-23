@@ -208,15 +208,18 @@ export class UpdateAssessmentRulesDto {
   /**
    * Tries allowed, or null for no limit.
    *
-   * The ceiling is there so a slip of the keyboard cannot set a number that
-   * means nothing; twenty tries at one test is already past any rule a
-   * teacher would describe as a limit.
+   * A hundred at the teacher's request (teacher, 2026-12-23). The ceiling is
+   * only there so a slip of the keyboard cannot set a number that means
+   * nothing — a girl who has sat one test a hundred times has a problem no
+   * limit is going to solve — and anything beyond a number she would actually
+   * count is better said by leaving the field empty, which means no limit at
+   * all rather than a very large one.
    */
   @IsOptional()
   @ValidateIf((_, value) => value !== null)
   @IsInt()
   @Min(1)
-  @Max(20)
+  @Max(100)
   maxAttempts?: number | null;
 
   /**
