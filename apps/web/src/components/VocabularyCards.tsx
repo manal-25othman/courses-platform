@@ -1,7 +1,15 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { api, ApiError, apiUrl, CheckAnswerResult, LearnWord, VocabularyCheck } from '@/lib/api';
+import {
+  api,
+  ApiError,
+  apiUrl,
+  CheckAnswerResult,
+  LearnWord,
+  VocabularyCheck,
+  WordChanged,
+} from '@/lib/api';
 import { englishSpeechStatus, pronounce, stopPronouncing, type SpokenBy } from '@/lib/pronounce';
 import { Icon } from './Icon';
 import { Scene } from './world/Scene';
@@ -25,7 +33,14 @@ export function VocabularyCards({
   scene,
 }: {
   words: LearnWord[];
-  onChanged: () => Promise<void> | void;
+  /**
+   * Tells the screen a word moved on.
+   *
+   * Given what changed, it patches the word and the progress it already has.
+   * Called with nothing — by the one path where the API does not say, an older
+   * API during a deploy — it asks for the unit again, as it always did.
+   */
+  onChanged: (update?: WordChanged) => Promise<void> | void;
   /** Where this unit lives, drawn faintly behind the word. */
   scene?: SceneKind;
 }) {
@@ -94,14 +109,18 @@ export function VocabularyCards({
 
   async function markSeen(word: LearnWord) {
     if (word.seen) return;
-    await api.post(`/learn/vocabulary/${word.id}/seen`).catch(() => undefined);
-    await onChanged();
+    const changed = await api
+      .post<WordChanged>(`/learn/vocabulary/${word.id}/seen`)
+      .catch(() => undefined);
+    await onChanged(changed);
   }
 
   /** Records that the word was heard, naming what played it. */
   async function recordHeard(word: LearnWord, source: 'browser_tts' | 'teacher_audio') {
-    await api.post(`/learn/vocabulary/${word.id}/audio-played`, { source }).catch(() => undefined);
-    await onChanged();
+    const changed = await api
+      .post<WordChanged>(`/learn/vocabulary/${word.id}/audio-played`, { source })
+      .catch(() => undefined);
+    await onChanged(changed);
   }
 
   /**
@@ -255,7 +274,11 @@ export function VocabularyCards({
         answer: text,
       });
       setVerdict(result);
-      await onChanged();
+      await onChanged(
+        result.word && result.progress
+          ? { word: result.word, progress: result.progress }
+          : undefined,
+      );
       if (result.correct) {
         // Right: the word is finished, so the check closes.
         setChecking(null);

@@ -9,6 +9,7 @@ import {
   LearnUnit,
   Me,
   UnitProgress,
+  WordChanged,
 } from '@/lib/api';
 import { VocabularyCards } from '@/components/VocabularyCards';
 import { GrammarSections } from '@/components/GrammarSections';
@@ -71,6 +72,40 @@ export default function LearnUnitPage() {
       );
     }
   }, [unitId, router]);
+
+  /**
+   * Takes in what the API said changed, and asks for nothing.
+   *
+   * Reading a word, hearing it and answering its check are the three commonest
+   * things that happen on this screen, and each used to be followed by a
+   * reload of the entire unit and its progress. A girl working through
+   * thirty-six words made hundreds of requests for a screen she never left,
+   * every one of them fetching every word, picture and recording to show that
+   * one word had moved on.
+   *
+   * The API now answers each of those taps with the word's new state and the
+   * unit's progress, so there is nothing left to ask. Called with nothing —
+   * from the grammar sections, or when a request failed and the API said
+   * nothing — it falls back to reloading, which is where this started.
+   */
+  const apply = useCallback(
+    async (update?: WordChanged) => {
+      if (!update) return load();
+
+      setUnit((before) =>
+        before
+          ? {
+              ...before,
+              vocabulary: before.vocabulary.map((word) =>
+                word.id === update.word.id ? { ...word, ...update.word } : word,
+              ),
+            }
+          : before,
+      );
+      setProgress(update.progress);
+    },
+    [load],
+  );
 
   useEffect(() => {
     api
@@ -306,7 +341,7 @@ export default function LearnUnitPage() {
         </div>
 
         {activeTab === 'vocabulary' && (
-          <VocabularyCards words={unit.vocabulary} onChanged={load} scene={theme.scene} />
+          <VocabularyCards words={unit.vocabulary} onChanged={apply} scene={theme.scene} />
         )}
 
         {activeTab === 'grammar' && (

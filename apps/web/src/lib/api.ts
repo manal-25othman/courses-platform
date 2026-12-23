@@ -728,10 +728,46 @@ export type VocabularyCheck =
     }
   | { available: false; itemId: string; wordEn: string; reason: string };
 
+/**
+ * One word's state, as the API reports it after she acts on that word.
+ *
+ * The same fields the unit carries for every word, for the one that changed:
+ * enough to redraw her card without asking for the unit again.
+ */
+export interface WordState {
+  id: string;
+  seen: boolean;
+  audioPlayed: boolean;
+  checked: boolean;
+  learned: boolean;
+  checkReady: boolean;
+  checkAttempts: number;
+}
+
+/**
+ * What came back from a tap on a word.
+ *
+ * Her screen used to answer every tap by reloading the whole unit and its
+ * progress — three requests, the heaviest of them fetching all the words,
+ * their pictures and their recordings, to show that one word had changed. The
+ * API now says what changed, so the screen patches what it already has.
+ */
+export interface WordChanged {
+  word: WordState;
+  progress: UnitProgress;
+}
+
 export interface CheckAnswerResult {
   correct: boolean;
   learned: boolean;
   attempts: number;
+  /**
+   * Absent only in the minutes of a deploy, when a screen from the new build
+   * can reach an API still running the old one. The screen falls back to
+   * asking, as it always did, rather than showing her a stale card.
+   */
+  word?: WordState;
+  progress?: UnitProgress;
 }
 
 export interface LearnUnit {

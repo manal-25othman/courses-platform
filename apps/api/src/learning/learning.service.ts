@@ -435,13 +435,13 @@ export class LearningService {
             // honestly rather than pretending the word can be heard.
             teacherAudioUrl: teacherRecording(item.media),
             pictureUrl: wordPicture(item.media),
-            seen: Boolean(p?.seenAt),
-            audioPlayed: Boolean(p?.audioPlayedAt),
-            checked: Boolean(p?.verifiedAt),
-            learned: Boolean(p?.learnedAt),
-            // The check only opens once she has read and heard the word.
-            checkReady: Boolean(p?.seenAt && p?.audioPlayedAt && !p?.verifiedAt),
-            checkAttempts: p?.checkAttempts ?? 0,
+            ...this.wordState({
+              seenAt: p?.seenAt ?? null,
+              audioPlayedAt: p?.audioPlayedAt ?? null,
+              verifiedAt: p?.verifiedAt ?? null,
+              learnedAt: p?.learnedAt ?? null,
+              checkAttempts: p?.checkAttempts,
+            }),
           };
         }),
         activity: { questionCount },
@@ -879,17 +879,58 @@ export class LearningService {
       // Never re-dated: the first time she finished it is when she finished it.
       const learnedAt = existing?.learnedAt ?? (satisfied ? now : null);
 
-      if (existing) {
-        return tx.vocabularyProgress.update({
-          where: { id: existing.id },
-          data: { seenAt, audioPlayedAt, learnedAt },
-        });
-      }
+      const saved = existing
+        ? await tx.vocabularyProgress.update({
+            where: { id: existing.id },
+            data: { seenAt, audioPlayedAt, learnedAt },
+          })
+        : await tx.vocabularyProgress.create({
+            data: { studentId: actor.userId, itemId, seenAt, audioPlayedAt, learnedAt },
+          });
 
-      return tx.vocabularyProgress.create({
-        data: { studentId: actor.userId, itemId, seenAt, audioPlayedAt, learnedAt },
-      });
+      // The answer carries what the screen would otherwise go and ask for.
+      //
+      // Her screen reloaded the whole unit and its progress after every tap —
+      // every word she read, every word she played — which is three requests
+      // where one would do, and the heaviest of the three fetched all
+      // thirty-six words, their pictures and their recordings to show that
+      // one of them had changed. Over a unit that is hundreds of requests a
+      // girl, and twenty girls doing it together is what the server could not
+      // answer (client, 2026-12-23).
+      //
+      // Nothing here is new work: the word's own state is read from the row
+      // just written, and the progress is the same call her screen made a
+      // moment later anyway.
+      return {
+        word: { id: itemId, ...this.wordState(saved) },
+        progress: await this.progressWithin(tx, actor, item.unitId),
+      };
     });
+  }
+
+  /**
+   * What a girl's screen shows about one word.
+   *
+   * Written once because two places say it: the unit she opens, and the
+   * answer to a tap on a word inside it. Those two disagreeing would show her
+   * a word that is finished in one reading and unfinished in the other.
+   */
+  private wordState(p: {
+    seenAt: Date | null;
+    audioPlayedAt: Date | null;
+    verifiedAt: Date | null;
+    learnedAt: Date | null;
+    checkAttempts?: number;
+  }) {
+    return {
+      seen: Boolean(p.seenAt),
+      audioPlayed: Boolean(p.audioPlayedAt),
+      checked: Boolean(p.verifiedAt),
+      learned: Boolean(p.learnedAt),
+      // The check only opens once she has read and heard the word.
+      checkReady: Boolean(p.seenAt && p.audioPlayedAt && !p.verifiedAt),
+      checkAttempts: p.checkAttempts ?? 0,
+    };
   }
 
   /**
@@ -1017,6 +1058,10 @@ export class LearningService {
         correct,
         learned: Boolean(updated.learnedAt),
         attempts: updated.checkAttempts,
+        // As above: her screen asked for these a moment later anyway, so they
+        // ride back with the verdict rather than costing two more requests.
+        word: { id: itemId, ...this.wordState(updated) },
+        progress: await this.progressWithin(tx, actor, item.unitId),
       };
     });
   }

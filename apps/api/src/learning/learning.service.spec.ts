@@ -105,8 +105,9 @@ function serviceOver(tables: Tables, overrides: Record<string, unknown> = {}) {
         const found = (tables.vocabularyItem ?? []).find(
           (v) => v.id === where.id && v.status === ContentStatus.PUBLISHED,
         );
-        // The service reads `media` to find a teacher's recording.
-        return found ? { ...found, media: found.media ?? [] } : null;
+        // The service reads `media` to find a teacher's recording, and the
+        // unit, because its answer now carries the unit's progress.
+        return found ? { ...found, media: found.media ?? [], unitId: found.unitId ?? 'u1' } : null;
       },
     },
     vocabularyProgress: {
@@ -123,7 +124,18 @@ function serviceOver(tables: Tables, overrides: Record<string, unknown> = {}) {
       },
       update: async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
         const i = vocabProgress.findIndex((p) => p.id === where.id);
-        vocabProgress[i] = { ...vocabProgress[i], ...data };
+        // `{ increment: n }` is how the database is told to add to a column
+        // rather than set it, and the check's attempt count is written that
+        // way. Stored as given, the row would hold the instruction instead of
+        // the number, and anything reading the count back would see an object.
+        const applied = Object.fromEntries(
+          Object.entries(data).map(([key, value]) => {
+            const add = (value as { increment?: number } | null)?.increment;
+            if (typeof add !== 'number') return [key, value];
+            return [key, ((vocabProgress[i][key] as number) ?? 0) + add];
+          }),
+        );
+        vocabProgress[i] = { ...vocabProgress[i], ...applied };
         return vocabProgress[i];
       },
     },
@@ -246,8 +258,8 @@ describe('LearningService vocabulary completion (SRS 22, amended)', () => {
 
     const progress = await service.markVocabulary(student, 'w1', 'seen');
 
-    expect((progress as { seenAt: Date | null }).seenAt).not.toBeNull();
-    expect((progress as { learnedAt: Date | null }).learnedAt).toBeNull();
+    expect(progress.word.seen).toBe(true);
+    expect(progress.word.learned).toBe(false);
   });
 
   it('does not count a word as learned from audio alone', async () => {
@@ -255,7 +267,7 @@ describe('LearningService vocabulary completion (SRS 22, amended)', () => {
 
     const progress = await service.markVocabulary(student, 'w1', 'audio', AudioSource.BROWSER_TTS);
 
-    expect((progress as { learnedAt: Date | null }).learnedAt).toBeNull();
+    expect(progress.word.learned).toBe(false);
   });
 
   /**
@@ -269,20 +281,17 @@ describe('LearningService vocabulary completion (SRS 22, amended)', () => {
     await service.markVocabulary(student, 'w1', 'seen');
     const progress = await service.markVocabulary(student, 'w1', 'audio', AudioSource.BROWSER_TTS);
 
-    expect((progress as { learnedAt: Date | null }).learnedAt).toBeNull();
+    expect(progress.word.learned).toBe(false);
   });
 
   it('still records both steps, whichever order she does them in', async () => {
     const service = serviceOver({ vocabularyItem: item });
 
     await service.markVocabulary(student, 'w1', 'audio', AudioSource.BROWSER_TTS);
-    const progress = await service.markVocabulary(student, 'w1', 'seen') as {
-      seenAt: Date | null;
-      audioPlayedAt: Date | null;
-    };
+    const progress = await service.markVocabulary(student, 'w1', 'seen');
 
-    expect(progress.seenAt).not.toBeNull();
-    expect(progress.audioPlayedAt).not.toBeNull();
+    expect(progress.word.seen).toBe(true);
+    expect(progress.word.audioPlayed).toBe(true);
   });
 
   /** The older rule is still honoured where a school has it configured. */
@@ -295,7 +304,7 @@ describe('LearningService vocabulary completion (SRS 22, amended)', () => {
     await service.markVocabulary(student, 'w1', 'seen');
     const progress = await service.markVocabulary(student, 'w1', 'audio', AudioSource.BROWSER_TTS);
 
-    expect((progress as { learnedAt: Date | null }).learnedAt).not.toBeNull();
+    expect(progress.word.learned).toBe(true);
   });
 
   /** The rule is configurable, so a different setting must actually change it. */
@@ -307,7 +316,7 @@ describe('LearningService vocabulary completion (SRS 22, amended)', () => {
 
     const progress = await service.markVocabulary(student, 'w1', 'seen');
 
-    expect((progress as { learnedAt: Date | null }).learnedAt).not.toBeNull();
+    expect(progress.word.learned).toBe(true);
   });
 
   /** An unreadable value must not make words easier to complete. */
@@ -320,7 +329,7 @@ describe('LearningService vocabulary completion (SRS 22, amended)', () => {
     await service.markVocabulary(student, 'w1', 'seen');
     const progress = await service.markVocabulary(student, 'w1', 'audio', AudioSource.BROWSER_TTS);
 
-    expect((progress as { learnedAt: Date | null }).learnedAt).toBeNull();
+    expect(progress.word.learned).toBe(false);
   });
 
   it('refuses to record progress against an unpublished word', async () => {
@@ -329,6 +338,49 @@ describe('LearningService vocabulary completion (SRS 22, amended)', () => {
     });
 
     await expect(service.markVocabulary(student, 'w1', 'seen')).rejects.toThrow(/not found/i);
+  });
+
+  /**
+   * What the answer carries, and why it carries it.
+   *
+   * Her screen used to follow every one of these calls with two more — the
+   * whole unit and its progress — to redraw a card it was already showing.
+   * Thirty-six words, three steps each, is hundreds of requests for a screen
+   * she never leaves, and twenty girls doing it at once is what the server
+   * could not answer. These say the answer is complete, so there is nothing
+   * left for the screen to go and ask.
+   */
+  it('answers a tap with the unit, so her screen need not ask again', async () => {
+    const service = serviceOver({
+      vocabularyItem: [
+        { id: 'w1', status: ContentStatus.PUBLISHED },
+        { id: 'w2', status: ContentStatus.PUBLISHED },
+      ],
+    });
+
+    const answer = await service.markVocabulary(student, 'w1', 'seen');
+
+    expect(answer.word.id).toBe('w1');
+    expect(answer.progress.unitId).toBe('u1');
+    expect(answer.progress.vocabulary.total).toBe(2);
+  });
+
+  /** The same for the check, which is the third of the three taps. */
+  it('answers a check with the word and the unit together', async () => {
+    const service = serviceOver({
+      vocabularyItem: [
+        { id: 'w1', status: ContentStatus.PUBLISHED, wordEn: 'cat', meaningAr: 'قطة' },
+      ],
+      vocabularyProgress: [
+        { id: 'p1', itemId: 'w1', seenAt: new Date(), audioPlayedAt: new Date() },
+      ],
+    });
+
+    const answer = await service.answerVocabularyCheck(student, 'w1', 'قطة');
+
+    expect(answer.word.id).toBe('w1');
+    expect(answer.word.checkAttempts).toBe(1);
+    expect(answer.progress.unitId).toBe('u1');
   });
 });
 
@@ -858,7 +910,7 @@ describe('LearningService will not take her word for having heard a word', () =>
       AudioSource.TEACHER_AUDIO,
     );
 
-    expect((progress as { audioPlayedAt: Date | null }).audioPlayedAt).not.toBeNull();
+    expect(progress.word.audioPlayed).toBe(true);
   });
 
   /** A picture is not a recording. */
