@@ -9,6 +9,7 @@ import {
   LearnUnit,
   Me,
   UnitProgress,
+  SectionChanged,
   WordChanged,
 } from '@/lib/api';
 import { VocabularyCards } from '@/components/VocabularyCards';
@@ -85,8 +86,8 @@ export default function LearnUnitPage() {
    *
    * The API now answers each of those taps with the word's new state and the
    * unit's progress, so there is nothing left to ask. Called with nothing —
-   * from the grammar sections, or when a request failed and the API said
-   * nothing — it falls back to reloading, which is where this started.
+   * when a request failed, or an older API during a deploy said nothing — it
+   * falls back to reloading, which is where this started.
    */
   const apply = useCallback(
     async (update?: WordChanged) => {
@@ -98,6 +99,28 @@ export default function LearnUnitPage() {
               ...before,
               vocabulary: before.vocabulary.map((word) =>
                 word.id === update.word.id ? { ...word, ...update.word } : word,
+              ),
+            }
+          : before,
+      );
+      setProgress(update.progress);
+    },
+    [load],
+  );
+
+  /** The same for a grammar lesson, which is recorded by being read. */
+  const applySection = useCallback(
+    async (update?: SectionChanged) => {
+      if (!update) return load();
+
+      setUnit((before) =>
+        before
+          ? {
+              ...before,
+              sections: before.sections.map((section) =>
+                section.id === update.section.id
+                  ? { ...section, viewed: update.section.viewed }
+                  : section,
               ),
             }
           : before,
@@ -345,7 +368,7 @@ export default function LearnUnitPage() {
         )}
 
         {activeTab === 'grammar' && (
-          <GrammarSections sections={grammarSections} onChanged={load} />
+          <GrammarSections sections={grammarSections} onChanged={applySection} />
         )}
 
         {activeTab === 'activity' && (

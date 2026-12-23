@@ -162,25 +162,31 @@ export class ProgressService {
 
     const asStudent = this.asStudent(actor, studentId);
 
-    // One transaction for the whole page, for the same reason the class view
-    // now uses one per student: a transaction per unit ran them all at once.
+    /*
+      The whole page in a handful of queries, rather than a handful per unit.
+
+      Every question this asks is the same question with a different unit's
+      name in it, so it is asked once for all of them and the answers are
+      sorted out here. A course of five units was something like fifty-five
+      queries; it is now nine, and it stays nine as the teacher adds units
+      (client, 2026-12-23).
+    */
+    const unitIds = units.map((unit) => unit.id);
+
     const perUnit = await this.prisma.forSchool(schoolId, async (tx) => {
-      const results = [];
-
-      for (const unit of units) {
-        const progress = await this.learning.progressWithin(tx, asStudent, unit.id);
-
-        const words = await tx.vocabularyItem.findMany({
-          where: { unitId: unit.id, status: ContentStatus.PUBLISHED },
+      const [progress, words, attempts] = await Promise.all([
+        this.learning.progressForUnits(tx, asStudent, unitIds),
+        tx.vocabularyItem.findMany({
+          where: { unitId: { in: unitIds }, status: ContentStatus.PUBLISHED },
           orderBy: { orderIndex: 'asc' },
-          select: { id: true, wordEn: true, meaningAr: true },
-        });
-
-        const attempts = await tx.activityAttempt.findMany({
-          where: { studentId, unitId: unit.id, status: AttemptStatus.SUBMITTED },
+          select: { id: true, unitId: true, wordEn: true, meaningAr: true },
+        }),
+        tx.activityAttempt.findMany({
+          where: { studentId, unitId: { in: unitIds }, status: AttemptStatus.SUBMITTED },
           orderBy: { submittedAt: 'desc' },
           select: {
             id: true,
+            unitId: true,
             purpose: true,
             submittedAt: true,
             scorePercent: true,
@@ -189,21 +195,30 @@ export class ProgressService {
             passMarkPercent: true,
             passed: true,
           },
-        });
+        }),
+      ]);
 
-        const wordProgress = await tx.vocabularyProgress.findMany({
-          where: { studentId, itemId: { in: words.map((w) => w.id) } },
-        });
+      const wordProgress = words.length
+        ? await tx.vocabularyProgress.findMany({
+            where: { studentId, itemId: { in: words.map((w) => w.id) } },
+          })
+        : [];
 
-        const byItem = new Map(wordProgress.map((p) => [p.itemId, p]));
+      const byItem = new Map(wordProgress.map((p) => [p.itemId, p]));
 
-        results.push({
-          unitId: unit.id,
-          title: unit.title,
-          progress,
-          attempts,
-          // Word by word, so she can see exactly where a student is stuck.
-          words: words.map((word) => {
+      return units.map((unit) => ({
+        unitId: unit.id,
+        title: unit.title,
+        progress: progress.get(unit.id) as UnitProgress,
+        // `unitId` was asked for only to sort these two into their units, and
+        // is dropped again so the page reads exactly as it did before.
+        attempts: attempts
+          .filter((attempt) => attempt.unitId === unit.id)
+          .map(({ unitId: _unitId, ...attempt }) => attempt),
+        // Word by word, so she can see exactly where a student is stuck.
+        words: words
+          .filter((word) => word.unitId === unit.id)
+          .map((word) => {
             const p = byItem.get(word.id);
             return {
               id: word.id,
@@ -216,10 +231,7 @@ export class ProgressService {
               checkAttempts: p?.checkAttempts ?? 0,
             };
           }),
-        });
-      }
-
-      return results;
+      }));
     });
 
     return {

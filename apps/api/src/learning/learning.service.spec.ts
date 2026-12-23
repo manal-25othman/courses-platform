@@ -1227,6 +1227,35 @@ describe('sequential unlock', () => {
 
     await expect(service.markSectionViewed(student, 's1')).rejects.toThrow(/words/i);
   });
+
+  /** As with a word: the answer is complete, so the screen asks for nothing. */
+  it('answers a lesson read with the unit, so her screen need not ask again', async () => {
+    const service = serviceOver({
+      vocabularyItem: [word('w1')],
+      vocabularyProgress: [{ id: 'p1', itemId: 'w1', learnedAt: new Date() }],
+      unitSection: [grammarSection('s1')],
+    });
+
+    const answer = await service.markSectionViewed(student, 's1');
+
+    expect(answer.section).toEqual({ id: 's1', viewed: true });
+    expect(answer.progress.unitId).toBe('u1');
+  });
+
+  /** Reading one twice records it once, and still answers in full. */
+  it('answers the same way when the lesson was already read', async () => {
+    const service = serviceOver({
+      vocabularyItem: [word('w1')],
+      vocabularyProgress: [{ id: 'p1', itemId: 'w1', learnedAt: new Date() }],
+      unitSection: [grammarSection('s1')],
+      sectionProgress: [{ sectionId: 's1' }],
+    });
+
+    const answer = await service.markSectionViewed(student, 's1');
+
+    expect(answer.section.viewed).toBe(true);
+    expect(answer.progress.grammar.done).toBe(1);
+  });
 });
 
 /**

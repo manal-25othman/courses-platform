@@ -757,6 +757,17 @@ export interface WordChanged {
   progress: UnitProgress;
 }
 
+/**
+ * What came back from reading a grammar lesson.
+ *
+ * Same reasoning as a word: the screen asked for the unit's progress straight
+ * after recording this, so the API says it in the one answer.
+ */
+export interface SectionChanged {
+  section: { id: string; viewed: boolean };
+  progress: UnitProgress;
+}
+
 export interface CheckAnswerResult {
   correct: boolean;
   learned: boolean;

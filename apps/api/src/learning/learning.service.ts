@@ -1099,11 +1099,18 @@ export class LearningService {
         where: { studentId: actor.userId, sectionId },
       });
 
-      if (existing) return existing;
+      if (!existing) {
+        await tx.sectionProgress.create({
+          data: { studentId: actor.userId, sectionId },
+        });
+      }
 
-      return tx.sectionProgress.create({
-        data: { studentId: actor.userId, sectionId },
-      });
+      // As with a word: the screen asked for the unit's progress immediately
+      // after this, so it rides back with the answer instead.
+      return {
+        section: { id: sectionId, viewed: true },
+        progress: await this.progressWithin(tx, actor, section.unitId),
+      };
     });
   }
 

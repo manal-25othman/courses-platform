@@ -1,6 +1,6 @@
 'use client';
 
-import { api, apiUrl, LearnSection } from '@/lib/api';
+import { api, apiUrl, LearnSection, SectionChanged } from '@/lib/api';
 import { Icon } from './Icon';
 import { Girl } from './world/Girl';
 
@@ -47,7 +47,13 @@ export function GrammarSections({
   onChanged,
 }: {
   sections: LearnSection[];
-  onChanged: () => Promise<void> | void;
+  /**
+   * Tells the screen a lesson was read.
+   *
+   * Given what changed, the screen patches what it holds; given nothing, from
+   * a failed request or an older API during a deploy, it reloads as before.
+   */
+  onChanged: (update?: SectionChanged) => Promise<void> | void;
 }) {
   const read = sections.filter((s) => s.viewed).length;
   if (sections.length === 0) {
@@ -66,8 +72,10 @@ export function GrammarSections({
 
   async function markViewed(section: LearnSection) {
     if (section.viewed) return;
-    await api.post(`/learn/sections/${section.id}/viewed`).catch(() => undefined);
-    await onChanged();
+    const changed = await api
+      .post<SectionChanged>(`/learn/sections/${section.id}/viewed`)
+      .catch(() => undefined);
+    await onChanged(changed);
   }
 
   return (
