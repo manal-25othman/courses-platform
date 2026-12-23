@@ -1426,6 +1426,7 @@ function trailOver(
   units: { id: string; title: string; counts?: boolean }[],
   finished: string[] = [],
   overrides: Record<string, unknown> = {},
+  withTest: string[] = [],
 ) {
   const rows = units.map((unit, i) => ({
     id: unit.id,
@@ -1486,7 +1487,13 @@ function trailOver(
     },
     unitSection: { findMany: async () => [], findFirst: async () => null },
     sectionProgress: { findMany: async () => [], count: async () => 0 },
-    question: { count: async () => 0, findMany: async () => [] },
+    question: {
+      // A unit named in `withTest` has test questions; its other parts stay
+      // empty, so the only work in it is the word and the test.
+      count: async ({ where }: { where: { unitId: string; purpose: QuestionPurpose } }) =>
+        where.purpose === QuestionPurpose.ASSESSMENT && withTest.includes(where.unitId) ? 1 : 0,
+      findMany: async () => [],
+    },
     activityAttempt: {
       findMany: async () => [],
       findFirst: async () => null,
@@ -1616,6 +1623,138 @@ describe('LearningService unit sequence (client, 2026-12-21)', () => {
 
     expect(units.some((unit) => unit.lock.locked)).toBe(false);
     await expect(service.getUnit(student, 'u3')).resolves.toBeTruthy();
+  });
+});
+
+/**
+ * A test the teacher has made optional (teacher, 2026-12-23).
+ *
+ * A test that has to be passed is a door, and a door nobody can open yet
+ * stops a whole class where it stands: a test written before the material,
+ * one whose questions are wrong, a girl who cannot sit it this week. The
+ * teacher can take one test out of the sequence without deleting its
+ * questions, and the girls who want to sit it still can.
+ *
+ * Unit 1 here holds one word, which she has learned, and a test she has not
+ * passed. Everything else in it is empty, so the test is the only thing left
+ * between her and Unit 2.
+ */
+describe('LearningService when the teacher has made the test optional', () => {
+  const WITH_TEST = ['u1'];
+
+  it('holds the next unit shut while the test is required', async () => {
+    const service = trailOver(TRAIL, ['u1'], {}, WITH_TEST);
+
+    const units = await service.listUnits(student);
+
+    expect(units[0].progress.assessment.empty).toBe(false);
+    expect(units[0].progress.assessment.percent).toBe(0);
+    expect(units[1].lock.locked).toBe(true);
+    expect(units[1].lock.afterUnitTitle).toBe('Unit 1');
+  });
+
+  it('opens the next unit once the test no longer has to be passed', async () => {
+    const service = trailOver(
+      TRAIL,
+      ['u1'],
+      { [SETTING_KEYS.ASSESSMENT_REQUIRED]: false },
+      WITH_TEST,
+    );
+
+    const units = await service.listUnits(student);
+
+    expect(units[1].lock.locked).toBe(false);
+    await expect(service.getUnit(student, 'u2')).resolves.toBeTruthy();
+  });
+
+  it('leaves an optional test out of how far through the unit she is', async () => {
+    const required = await trailOver(TRAIL, ['u1'], {}, WITH_TEST).listUnits(student);
+    const optional = await trailOver(
+      TRAIL,
+      ['u1'],
+      { [SETTING_KEYS.ASSESSMENT_REQUIRED]: false },
+      WITH_TEST,
+    ).listUnits(student);
+
+    // The same work, counted against a unit that no longer includes the test.
+    expect(optional[0].progress.overallPercent).toBeGreaterThan(
+      required[0].progress.overallPercent,
+    );
+    expect(optional[0].progress.notCounted).toContain('assessment');
+    expect(required[0].progress.notCounted).not.toContain('assessment');
+    expect(optional[0].progress.assessmentRequired).toBe(false);
+  });
+
+  /**
+   * The half of this that is easy to leave out. A test that no longer opens
+   * the next unit but still counts towards the unit's own percentage leaves a
+   * girl who has done everything else short of 100% for ever, which reads as
+   * unfinished work she cannot do anything about.
+   *
+   * Only the test is unfinished here: the empty parts of the unit are counted
+   * as done, which is a setting of its own.
+   */
+  it('lets a girl who skips an optional test still finish the unit', async () => {
+    const asIfFilled = { [SETTING_KEYS.PROGRESS_EMPTY_COUNTS_AS_COMPLETE]: true };
+
+    const required = await trailOver(TRAIL, ['u1'], asIfFilled, WITH_TEST).listUnits(student);
+    const optional = await trailOver(
+      TRAIL,
+      ['u1'],
+      { ...asIfFilled, [SETTING_KEYS.ASSESSMENT_REQUIRED]: false },
+      WITH_TEST,
+    ).listUnits(student);
+
+    expect(required[0].progress.overallPercent).toBeLessThan(100);
+    expect(required[0].progress.isComplete).toBe(false);
+
+    expect(optional[0].progress.overallPercent).toBe(100);
+    expect(optional[0].progress.isComplete).toBe(true);
+  });
+
+  /** It is optional, not withdrawn: a girl who wants to sit it still may. */
+  it('still offers her the test', async () => {
+    const service = trailOver(
+      TRAIL,
+      ['u1'],
+      { [SETTING_KEYS.ASSESSMENT_REQUIRED]: false },
+      WITH_TEST,
+    );
+
+    const units = await service.listUnits(student);
+
+    expect(units[0].progress.assessmentState.questionCount).toBe(1);
+    expect(units[0].progress.assessmentState.canStart).toBe(true);
+  });
+
+  it('counts the test where the teacher has said so in as many words', async () => {
+    const service = trailOver(
+      TRAIL,
+      ['u1'],
+      { [SETTING_KEYS.ASSESSMENT_REQUIRED]: true },
+      WITH_TEST,
+    );
+
+    const units = await service.listUnits(student);
+
+    expect(units[0].progress.assessmentRequired).toBe(true);
+    expect(units[1].lock.locked).toBe(true);
+  });
+
+  /**
+   * An empty test was never a door, so making it optional cannot shut one —
+   * and cannot cost her any of the progress she had.
+   */
+  it('takes nothing away from a unit whose test has no questions', async () => {
+    const required = await trailOver(TRAIL, ['u1']).listUnits(student);
+    const optional = await trailOver(TRAIL, ['u1'], {
+      [SETTING_KEYS.ASSESSMENT_REQUIRED]: false,
+    }).listUnits(student);
+
+    expect(optional[1].lock.locked).toBe(required[1].lock.locked);
+    expect(optional[0].progress.overallPercent).toBeGreaterThanOrEqual(
+      required[0].progress.overallPercent,
+    );
   });
 });
 

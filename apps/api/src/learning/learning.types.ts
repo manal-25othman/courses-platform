@@ -134,6 +134,14 @@ export interface UnitProgress {
   /** The unit's assessment, as it stands for her. */
   assessmentState: AssessmentState;
   /**
+   * Whether the test has to be passed to finish this unit.
+   *
+   * False only where the teacher has said so for this unit. The test is then
+   * left out of `overallPercent` and named in `notCounted`, and it no longer
+   * holds the next unit shut.
+   */
+  assessmentRequired: boolean;
+  /**
    * Whether finishing this unit counts towards the course.
    *
    * Welcome and Grammar Review do not (client, 2026-08-31). Her progress is

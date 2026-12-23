@@ -398,6 +398,10 @@ function TestRules({
             <dd>{asks === null ? '\u2014' : asks}</dd>
           </div>
           <div>
+            <dt>Needed to finish</dt>
+            <dd>{rules.required ? 'Yes' : 'No — the next unit opens without it'}</dd>
+          </div>
+          <div>
             <dt>Score kept</dt>
             <dd>{rules.resultPolicy === 'latest' ? 'The latest try' : 'Her best try'}</dd>
           </div>
@@ -560,6 +564,31 @@ function AttemptsEditor({
       <p className="note-line muted">
         While it is open there is no limit on tries. At the time you choose, the number above
         comes back on its own — there is nothing to remember afterwards.
+      </p>
+
+      <h3 className="panel-title">Finishing the unit</h3>
+
+      <div className="field-row">
+        <label htmlFor="required">Test must be passed</label>
+        <input
+          id="required"
+          type="checkbox"
+          checked={rules.required}
+          disabled={saving}
+          onChange={(event) =>
+            save(
+              { required: event.target.checked },
+              event.target.checked
+                ? 'This test must be passed to finish the unit.'
+                : 'The next unit now opens without this test.',
+            )
+          }
+        />
+      </div>
+      <p className="note-line muted">
+        Turn this off and the test stays where it is — she can still sit it, and her score still
+        counts — but it no longer holds the next unit shut, and it stops counting towards how far
+        through the unit she is.
       </p>
 
       {said && <p className="note-line">{said}</p>}

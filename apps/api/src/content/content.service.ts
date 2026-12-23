@@ -376,7 +376,7 @@ export class ContentService {
     });
 
     const scopes = this.unitScopes(unitId);
-    const [passingScore, savedAttempts, openUntil, questionCount, resultPolicy] =
+    const [passingScore, savedAttempts, openUntil, questionCount, resultPolicy, required] =
       await Promise.all([
         this.settings.resolve<number>(SETTING_KEYS.ASSESSMENT_PASSING_SCORE, scopes),
         this.settings.resolve<number | null>(SETTING_KEYS.ASSESSMENT_MAX_ATTEMPTS, scopes),
@@ -386,6 +386,7 @@ export class ContentService {
         ),
         this.settings.resolve<number | null>(SETTING_KEYS.ASSESSMENT_QUESTION_COUNT, scopes),
         this.settings.resolve<string>(SETTING_KEYS.ASSESSMENT_RESULT_POLICY, scopes),
+        this.settings.resolve<boolean>(SETTING_KEYS.ASSESSMENT_REQUIRED, scopes),
       ]);
 
     const allowed = attemptLimit(savedAttempts, openUntil);
@@ -401,6 +402,8 @@ export class ContentService {
       attemptsOpenUntil: allowed.openUntil ? allowed.openUntil.toISOString() : null,
       questionCount,
       resultPolicy,
+      // Only an explicit no makes it optional, as the learning side reads it.
+      required: required !== false,
     };
   }
 
@@ -420,7 +423,11 @@ export class ContentService {
   async setAssessmentRules(
     actor: CurrentUser,
     unitId: string,
-    change: { maxAttempts?: number | null; attemptsOpenUntil?: string | null },
+    change: {
+      maxAttempts?: number | null;
+      attemptsOpenUntil?: string | null;
+      required?: boolean;
+    },
   ) {
     const schoolId = this.schoolOf(actor);
 
@@ -440,6 +447,7 @@ export class ContentService {
         SettingScope.UNIT,
         unitId,
         actor.userId,
+        schoolId,
       );
     }
 
@@ -450,6 +458,18 @@ export class ContentService {
         SettingScope.UNIT,
         unitId,
         actor.userId,
+        schoolId,
+      );
+    }
+
+    if (change.required !== undefined) {
+      await this.settings.set(
+        SETTING_KEYS.ASSESSMENT_REQUIRED,
+        change.required as Prisma.InputJsonValue,
+        SettingScope.UNIT,
+        unitId,
+        actor.userId,
+        schoolId,
       );
     }
 

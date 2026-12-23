@@ -53,6 +53,18 @@ export const SETTING_KEYS = {
    */
   ASSESSMENT_ATTEMPTS_OPEN_UNTIL: 'assessment.attempts_open_until',
   /**
+   * Whether this unit's test has to be passed to finish the unit (teacher,
+   * 2026-12-23).
+   *
+   * Absent means yes, which is how every unit has behaved until now. Turned
+   * off, the test stays where it is and she may still sit it — it simply
+   * stops standing between her and the next unit, and stops being counted in
+   * how far through the unit she is, so a girl who skips it can still reach
+   * 100%. A test nobody may pass yet should not be the thing that freezes a
+   * whole class's progress.
+   */
+  ASSESSMENT_REQUIRED: 'assessment.required',
+  /**
    * Which stored question kinds Grammar Adventure may build obstacles from.
    * A setting, because whether a kind carries grammar is a curriculum's
    * business rather than a rule in code.

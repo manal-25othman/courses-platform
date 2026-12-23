@@ -230,4 +230,15 @@ export class UpdateAssessmentRulesDto {
   @ValidateIf((_, value) => value !== null)
   @IsISO8601()
   attemptsOpenUntil?: string | null;
+
+  /**
+   * Whether the test has to be passed to finish the unit.
+   *
+   * No null here, unlike the two above: a limit can be absent, but a test
+   * either stands between her and the next unit or it does not. Leaving the
+   * field out keeps whatever the unit already says.
+   */
+  @IsOptional()
+  @IsBoolean()
+  required?: boolean;
 }

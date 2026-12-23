@@ -739,6 +739,71 @@ async function reportContent(db) {
   );
 }
 
+/**
+ * The test rules as the database actually holds them.
+ *
+ * Reads rows, so it settles what a seed file can only suggest: how many tries
+ * a girl really gets at a test today, whether that number is the platform's
+ * default or something a teacher set for one unit, and which tests have been
+ * opened or made optional. Every teacher-facing question about the tests is
+ * answered by these few rows, and until now nothing printed them.
+ */
+async function reportRules(db) {
+  const rows = await db.$queryRawUnsafe(`
+    SELECT
+      st.key,
+      st.scope::text                    AS scope,
+      st.value                          AS value,
+      coalesce(u.title, s.name, '')     AS about,
+      st.updated_at                     AS changed
+    FROM settings st
+    LEFT JOIN units u   ON st.scope = 'UNIT'   AND u.id = st.scope_id
+    LEFT JOIN schools s ON st.scope = 'SCHOOL' AND s.id = st.scope_id
+    WHERE st.key LIKE 'assessment.%' OR st.key = 'activity.max_attempts'
+    ORDER BY st.key, st.scope, 4
+  `);
+
+  if (rows.length === 0) {
+    console.log('No test rules are stored at all, so every test runs on the code defaults.');
+    return;
+  }
+
+  console.log('Test rules, as rows in the database:\n');
+  for (const row of rows) {
+    const where = row.scope === 'GLOBAL' ? 'the whole platform' : `${row.scope} "${row.about}"`;
+    const value = row.value === null ? 'null (no limit / not set)' : JSON.stringify(row.value);
+    console.log(`  ${row.key}  [${where}]  = ${value}`);
+  }
+
+  // The one question the teacher keeps asking, answered plainly.
+  const attempts = rows.filter((row) => row.key === 'assessment.max_attempts');
+  const global = attempts.find((row) => row.scope === 'GLOBAL');
+  const perUnit = attempts.filter((row) => row.scope === 'UNIT');
+
+  console.log('\nHow many tries a girl gets at a test:');
+  if (!global || global.value === null) {
+    console.log('  Platform default: no limit — she may try as often as she likes.');
+  } else {
+    console.log(`  Platform default: ${JSON.stringify(global.value)} tries.`);
+  }
+  for (const row of perUnit) {
+    const value = row.value === null ? 'no limit' : `${JSON.stringify(row.value)} tries`;
+    console.log(`  Unit "${row.about}": ${value} — set for this unit, overriding the default.`);
+  }
+  if (perUnit.length === 0) {
+    console.log('  No unit has a rule of its own, so the default above is what every test uses.');
+  }
+
+  const optional = rows.filter((row) => row.key === 'assessment.required' && row.value === false);
+  console.log(
+    optional.length === 0
+      ? '\nEvery test has to be passed to finish its unit.'
+      : `\nTests that do not have to be passed: ${optional
+          .map((row) => `"${row.about}"`)
+          .join(', ')}.`,
+  );
+}
+
 async function main() {
   const mode = process.argv[2];
 
@@ -748,10 +813,11 @@ async function main() {
     mode !== 'usernames' &&
     mode !== 'content' &&
     mode !== 'sessions' &&
-    mode !== 'hide'
+    mode !== 'hide' &&
+    mode !== 'rules'
   ) {
     console.error(
-      'Usage: DIRECT_URL=… node tooling/deploy/production-database.mjs <check|apply|usernames|content|sessions|hide>',
+      'Usage: DIRECT_URL=… node tooling/deploy/production-database.mjs <check|apply|usernames|content|sessions|hide|rules>',
     );
     process.exit(2);
   }
@@ -790,11 +856,12 @@ async function main() {
     needs none applied, which is the point: it is what tells you whether the
     case-insensitive migration is safe to apply at all.
   */
-  if (mode === 'content' || mode === 'sessions' || mode === 'hide') {
+  if (mode === 'content' || mode === 'sessions' || mode === 'hide' || mode === 'rules') {
     const db = new PrismaClient({ datasourceUrl: url });
     try {
       if (mode === 'content') await reportContent(db);
       else if (mode === 'sessions') await reportSessions(db);
+      else if (mode === 'rules') await reportRules(db);
       else await hideUnit(db, { unit: process.env.UNIT, confirm: process.env.CONFIRM });
     } finally {
       await db.$disconnect();

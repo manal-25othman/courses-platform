@@ -1746,3 +1746,72 @@ describe('a girl only reaches her own grade', () => {
     await owner.gradeLevel.deleteMany({ where: { id: { in: [GRADE_SIX, GRADE_FOUR] } } });
   });
 });
+
+/**
+ * The teacher's rules for one unit's test (teacher, 2026-12-23).
+ *
+ * How many tries a girl gets at a test, a test opened for one lesson, a test
+ * that no longer has to be passed: each is stored as a settings row against
+ * the unit it belongs to, because the whole point is that it applies to that
+ * test and no other.
+ *
+ * These exist because the write policy did not allow such a row at all. The
+ * teacher's screen offered the controls and the database refused the save —
+ * and nothing failed until she pressed the button, because no test covered a
+ * settings write. A unit's rule is writable by the school that owns the unit,
+ * and by nobody else, and a platform-wide value stays out of reach: one school
+ * must not be able to move the passing score for every school on the platform.
+ */
+describe("a teacher's rule for one unit's test", () => {
+  const RULE = 'assessment.required';
+
+  /** Written and then rolled back, so the fixtures are left as they were. */
+  async function writeRule(school: string, unitId: string | null, scope = 'UNIT') {
+    await forSchool(school, async (tx) => {
+      await tx.setting.create({
+        data: { key: RULE, value: false, scope: scope as 'UNIT' | 'GLOBAL', scopeId: unitId },
+      });
+      throw new RollBack();
+    }).catch((error: unknown) => {
+      if (!(error instanceof RollBack)) throw error;
+    });
+  }
+
+  it("lets the school that owns the unit set its test's rule", async () => {
+    await expect(writeRule(SCHOOL_A, UNIT_A)).resolves.toBeUndefined();
+  });
+
+  it("refuses another school a rule on that school's unit", async () => {
+    await expect(writeRule(SCHOOL_B, UNIT_A)).rejects.toThrow(/row-level security/i);
+  });
+
+  it('refuses a rule for every school on the platform', async () => {
+    await expect(writeRule(SCHOOL_A, null, 'GLOBAL')).rejects.toThrow(/row-level security/i);
+  });
+
+  /**
+   * The shape of the bug itself. A write made outside a school's transaction
+   * has no school to be checked against, so it must fail rather than slip
+   * through as an unowned row.
+   */
+  it('refuses a rule written with no school in hand', async () => {
+    await expect(
+      app.setting.create({ data: { key: RULE, value: false, scope: 'UNIT', scopeId: UNIT_A } }),
+    ).rejects.toThrow(/row-level security/i);
+  });
+
+  it('lets the owning school read the rule back', async () => {
+    await forSchool(SCHOOL_A, async (tx) => {
+      await tx.setting.create({
+        data: { key: RULE, value: false, scope: 'UNIT', scopeId: UNIT_A },
+      });
+
+      const saved = await tx.setting.findFirst({ where: { key: RULE, scopeId: UNIT_A } });
+
+      expect(saved?.value).toBe(false);
+      throw new RollBack();
+    }).catch((error: unknown) => {
+      if (!(error instanceof RollBack)) throw error;
+    });
+  });
+});

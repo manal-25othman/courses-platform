@@ -457,11 +457,14 @@ export class LearningService {
    * unit, empty parts included, the course counts as done.
    */
   private unitDone(progress: UnitProgress) {
+    // A test the teacher has marked optional is not a door. She may still sit
+    // it, and her score still stands; it simply does not decide whether the
+    // next unit opens.
     return [
       progress.vocabulary,
       progress.grammar,
       progress.activity,
-      progress.assessment,
+      ...(progress.assessmentRequired ? [progress.assessment] : []),
     ].every((part) => part.empty || part.percent === 100);
   }
 
@@ -1348,14 +1351,19 @@ export class LearningService {
     actor: CurrentUser,
     unitId: string,
   ): Promise<UnitProgress> {
-    const [weights, resultPolicy, emptyCountsAsComplete] = await Promise.all([
+    const [weights, resultPolicy, emptyCountsAsComplete, required] = await Promise.all([
       this.settings.resolve<ProgressWeights>(SETTING_KEYS.PROGRESS_WEIGHTS, this.scopes(unitId)),
       this.settings.resolve<string>(SETTING_KEYS.ASSESSMENT_RESULT_POLICY, this.scopes(unitId)),
       this.settings.resolve<boolean>(
         SETTING_KEYS.PROGRESS_EMPTY_COUNTS_AS_COMPLETE,
         this.scopes(unitId),
       ),
+      this.settings.resolve<boolean>(SETTING_KEYS.ASSESSMENT_REQUIRED, this.scopes(unitId)),
     ]);
+
+    // Only an explicit no makes the test optional. Anything else -- no row at
+    // all, a value nobody recognises -- leaves the unit as it has always been.
+    const assessmentRequired = required !== false;
 
     {
       const [unit, vocabulary, sections, questionCount, attempts, locks] =
@@ -1447,11 +1455,15 @@ export class LearningService {
         emptyIsDone,
       );
 
+      // An optional test is left out of the parts rather than weighted at
+      // zero: the weights that remain are shared out again below, so a girl
+      // who never sits it still reaches 100%, and the loop that names
+      // unweighted parts reports the test as not counted without being told.
       const parts: { key: string; progress: ComponentProgress }[] = [
         { key: 'vocabulary', progress: vocabProgress },
         { key: 'grammar', progress: grammarProgress },
         { key: 'activity', progress: activityProgress },
-        { key: 'assessment', progress: assessmentProgress },
+        ...(assessmentRequired ? [{ key: 'assessment', progress: assessmentProgress }] : []),
       ];
 
       const notCounted: string[] = [];
@@ -1493,6 +1505,7 @@ export class LearningService {
         bestScorePercent,
         attemptsTaken: attempts.length,
         assessmentState: assessment,
+        assessmentRequired,
         // Welcome and Grammar Review are preliminary and revision material
         // (client, 2026-08-31). Her progress through them is still worked out
         // and shown; it simply does not count towards the course.

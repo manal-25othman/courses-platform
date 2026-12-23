@@ -244,6 +244,18 @@ export default function LearnUnitPage() {
         )}
 
         {/*
+          Said on her screen as well as the teacher's: a girl who sees a test
+          she has not passed sitting under a unit assumes she is stuck there,
+          and will keep trying to get past it rather than move on.
+        */}
+        {progress && !progress.assessmentRequired && (
+          <p className="muted" style={{ margin: 0 }} data-testid="optional-assessment">
+            The test here is optional. You can take it if you like — the next unit opens either
+            way.
+          </p>
+        )}
+
+        {/*
           A part with nothing in it holds the unit below 100%. Naming the part
           is the difference between "you have not finished" and "there is
           nothing here to finish" — she can stop looking for work that does not

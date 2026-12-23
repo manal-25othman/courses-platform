@@ -146,29 +146,58 @@ export class SettingsService {
     return value;
   }
 
-  /** Creates or replaces a value at one scope. */
+  /**
+   * Creates or replaces a value at one scope.
+   *
+   * `schoolId` is the school the write is made on behalf of, and anything but
+   * a GLOBAL value needs it. The database decides who may write a settings
+   * row by `current_school_id()`, which is set inside a scoped transaction and
+   * nowhere else — written on the plain connection, a school's or a unit's row
+   * is refused by row-level security rather than saved. Leaving it out is
+   * therefore not a looser write but a failing one.
+   */
   async set(
     key: SettingKey,
     value: Prisma.InputJsonValue,
     scope: SettingScope = SettingScope.GLOBAL,
     scopeId: string | null = null,
     updatedBy: string | null = null,
+    schoolId: string | null = null,
   ): Promise<void> {
     // A request that changes a value and then reads it must see what it wrote,
     // so the cache this request built is dropped here.
     forgetCachedSettings();
 
-    const existing = await this.prisma.setting.findFirst({ where: { key, scope, scopeId } });
+    if (schoolId === null) {
+      await this.write(this.prisma, key, value, scope, scopeId, updatedBy);
+      return;
+    }
+
+    await this.prisma.forSchool(schoolId, (tx) =>
+      this.write(tx, key, value, scope, scopeId, updatedBy),
+    );
+  }
+
+  /** The write itself, against whichever connection the caller has proved. */
+  private async write(
+    db: Pick<PrismaService, 'setting'>,
+    key: SettingKey,
+    value: Prisma.InputJsonValue,
+    scope: SettingScope,
+    scopeId: string | null,
+    updatedBy: string | null,
+  ): Promise<void> {
+    const existing = await db.setting.findFirst({ where: { key, scope, scopeId } });
 
     if (existing) {
-      await this.prisma.setting.update({
+      await db.setting.update({
         where: { id: existing.id },
         data: { value, updatedBy },
       });
       return;
     }
 
-    await this.prisma.setting.create({
+    await db.setting.create({
       data: { key, value, scope, scopeId, updatedBy },
     });
   }

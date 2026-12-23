@@ -411,6 +411,8 @@ export interface AssessmentRules {
   attemptsOpenUntil: string | null;
   questionCount: number | null;
   resultPolicy: string;
+  /** Whether the test has to be passed before the next unit opens. */
+  required: boolean;
 }
 
 /**
@@ -648,6 +650,8 @@ export interface UnitProgress {
   bestScorePercent: number | null;
   attemptsTaken: number;
   assessmentState: AssessmentState;
+  /** False where the teacher has said the test does not decide the unit. */
+  assessmentRequired: boolean;
   /** False for Welcome and Grammar Review, which are not part of the course. */
   countsTowardCompletion: boolean;
   overallPercent: number;
