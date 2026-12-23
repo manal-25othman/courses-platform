@@ -67,15 +67,45 @@ export class AuthController {
       sameSite: 'lax' as const,
       path: '/',
       maxAge: this.tokens.cookieLifeMs,
+      ...this.cookieDomain(),
     };
 
     response.cookie(ACCESS_COOKIE, pair.accessToken, base);
     response.cookie(REFRESH_COOKIE, pair.refreshToken, base);
   }
 
+  /**
+   * Which addresses the browser will hand these cookies back to.
+   *
+   * Unset, a cookie belongs to the exact host that sent it and goes nowhere
+   * else. That is right while the website asks the API on the girl's behalf,
+   * because then every answer she sees comes from the website's own address.
+   *
+   * It stops being right the moment her browser talks to the API itself. The
+   * two are one site — `smart-shift.online` and `api.smart-shift.online`
+   * share a name, so `sameSite: lax` above still sends the cookie and no
+   * third-party rule touches it — but they are not one host, and a host-only
+   * cookie would simply not be offered to the API. Naming the parent domain
+   * is what makes it one jar for both.
+   *
+   * Set it to the parent with its leading dot, `.smart-shift.online`, and
+   * never to a bare host or to a domain the API does not belong to: a browser
+   * refuses the latter outright, and a girl is silently signed out instead of
+   * being told why. Left unset, which is what a developer's machine and the
+   * present arrangement both want, nothing about today's cookies changes.
+   */
+  private cookieDomain(): { domain?: string } {
+    const domain = this.config.get<string>('COOKIE_DOMAIN')?.trim();
+    return domain ? { domain } : {};
+  }
+
   private clearCookies(response: Response): void {
-    response.clearCookie(ACCESS_COOKIE, { path: '/' });
-    response.clearCookie(REFRESH_COOKIE, { path: '/' });
+    // The same domain, or the browser is asked to clear a cookie it does not
+    // have and keeps the one it does — a sign-out that signs nobody out.
+    const where = { path: '/', ...this.cookieDomain() };
+
+    response.clearCookie(ACCESS_COOKIE, where);
+    response.clearCookie(REFRESH_COOKIE, where);
   }
 
   private readRefreshToken(request: Request, dto: RefreshDto): string | null {

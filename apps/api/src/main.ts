@@ -73,6 +73,22 @@ async function bootstrap(): Promise<void> {
     // behaves the same, but this keeps the common case obvious in a log.
     origin: corsOrigin.length === 1 ? corsOrigin[0] : corsOrigin,
     credentials: true,
+    /*
+      How long a browser may remember that it asked.
+
+      A page on one address calling an API on another has the browser ask
+      permission first, in a request of its own, before the real one. Without
+      this it asks again for every path it has not used before — on a screen
+      that calls a handful of them, that is a handful of extra round trips to
+      Frankfurt before any of the work starts.
+
+      A day is the longest Chrome will keep an answer; Firefox keeps a day,
+      Safari rather less. Asking for more is not refused, it is quietly
+      trimmed, so this asks for exactly what the most generous of them will
+      hold. The answer being cached changes nothing about what is allowed:
+      an origin not on the list above is refused when it asks, cached or not.
+    */
+    maxAge: 86_400,
   });
 
   // PORT first, because that is the one a host assigns. Render, Railway, Fly

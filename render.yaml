@@ -78,6 +78,19 @@ services:
       - key: CORS_ORIGIN
         sync: false
 
+      # Which addresses the sign-in cookies belong to. Leave it unset while the
+      # website asks the API on the girl's behalf: the cookies then belong to
+      # the website's own address, which is the only one her browser talks to.
+      #
+      # Set it to the parent domain with its leading dot -- ".smart-shift.online"
+      # -- on the day her browser starts talking to the API directly, at a name
+      # under that same domain. Without it her browser holds a cookie it will
+      # not offer to the API, and she is signed out on arrival. With it set to
+      # anything the API is not part of, the browser refuses the cookie and she
+      # is signed out the same way. See setCookies in auth.controller.ts.
+      - key: COOKIE_DOMAIN
+        sync: false
+
       # Password recovery. The API starts without these and writes reset links
       # to its own log instead, which is the intended behaviour before email is
       # arranged.
